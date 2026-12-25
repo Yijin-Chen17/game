@@ -190,7 +190,7 @@ public sealed partial class CabinetView : Control
 
     private void BuildBriefingPane()
     {
-        briefingPane = new Control { Position = Vector2.Zero, Size = Size };
+        briefingPane = new Control { Position = Vector2.Zero, Size = Size, MouseFilter = MouseFilterEnum.Ignore };
         AddChild(briefingPane);
 
         for (int i = 0; i < 6; i++)
@@ -265,7 +265,7 @@ public sealed partial class CabinetView : Control
 
     private void BuildDeliberationPane()
     {
-        delibPane = new Control { Position = Vector2.Zero, Size = Size, Visible = false };
+        delibPane = new Control { Position = Vector2.Zero, Size = Size, Visible = false, MouseFilter = MouseFilterEnum.Ignore };
         AddChild(delibPane);
 
         // Proposal selector strip

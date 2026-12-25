@@ -49,7 +49,8 @@ public sealed record Scenario(string Id, string Name, DateOnly Start, int[] Peri
             new JsonStringEnumConverter<MilitaryDomain>(), new JsonStringEnumConverter<ForceEra>(),
             new JsonStringEnumConverter<AdvantageTier>(), new JsonStringEnumConverter<SupplyProjectKind>(),
             new JsonStringEnumConverter<ArchiveValidity>(), new JsonStringEnumConverter<VictoryMode>(),
-            new JsonStringEnumConverter<VisionAxis>(), new JsonStringEnumConverter<CombineOp>() }
+            new JsonStringEnumConverter<VisionAxis>(), new JsonStringEnumConverter<CombineOp>(),
+            new JsonStringEnumConverter<GrandProposalKind>() }
     };
 
     public static Scenario Load(string json)

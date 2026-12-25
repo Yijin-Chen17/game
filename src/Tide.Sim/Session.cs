@@ -26,7 +26,9 @@ public sealed record SessionSnapshot(
     DisclosurePlan[]? Disclosures = null,
     MilitaryDirective? MilitaryDirective = null,
     GovernanceDirective? GovernanceDirective = null,
-    StrategyDirective? StrategyDirective = null);
+    StrategyDirective? StrategyDirective = null,
+    TheaterDirective? TheaterDirective = null,
+    GrandCampaignState? GrandCampaign = null);
 
 /// <summary>
 /// Authoritative session managing revisions, idempotent commands, checkpoints, and worldline branching.
@@ -47,6 +49,8 @@ public sealed class CampaignSession
     public MilitaryDirective MilitaryDirective { get; private set; } = new();
     public GovernanceDirective GovernanceDirective { get; private set; } = new();
     public StrategyDirective StrategyDirective { get; private set; } = new();
+    public TheaterDirective TheaterDirective { get; private set; } = new();
+    public GrandCampaignState? GrandCampaign { get; private set; }
     public Revision CurrentRevision => new(BranchId, World.Day, World.Day == 0 ? Phase.Morning : Phase.Summary, Sequence);
     public IReadOnlyList<CommittedCommand> CommandLog => commandLog;
     public IReadOnlyList<DayReport> History => history;
@@ -73,6 +77,9 @@ public sealed class CampaignSession
 
     public StrategySnapshot EvaluateStrategy(StrategyDirective? overrideDirective = null) =>
         HistoryStrategyEngine.EvaluateSession(this, overrideDirective);
+
+    public TheaterSnapshot EvaluateTheater(TheaterTopology topology, TheaterDirective? overrideDirective = null) =>
+        TheaterMapEngine.EvaluateSession(this, topology, overrideDirective);
 
     public bool IsEventResolved(int targetDay) => resolvedEventDays.Contains(targetDay);
     public void MarkEventResolved(int targetDay) => resolvedEventDays.Add(targetDay);
@@ -112,6 +119,8 @@ public sealed class CampaignSession
         MilitaryDirective = snapshot.MilitaryDirective ?? new MilitaryDirective();
         GovernanceDirective = snapshot.GovernanceDirective ?? new GovernanceDirective();
         StrategyDirective = snapshot.StrategyDirective ?? new StrategyDirective();
+        TheaterDirective = snapshot.TheaterDirective ?? new TheaterDirective();
+        GrandCampaign = snapshot.GrandCampaign;
         commandLog.AddRange(snapshot.CommandLog);
         foreach (var r in snapshot.Receipts)
             receipts[r.RequestId] = r;
@@ -167,14 +176,17 @@ public sealed class CampaignSession
                 World.Day);
         }
 
-        if (World.Complete)
+        // Allow Grand Campaign commands even after Day 90 P0 completion!
+        if (World.Complete && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
+            or CommandKind.ResolveGrandDecision or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder
+            or CommandKind.SetMilitaryOrder or CommandKind.SetGovernanceOrder))
         {
             return new CommandReceipt(
                 envelope.RequestId,
                 ReceiptStatus.Rejected,
                 RejectReason.CampaignComplete,
                 CurrentRevision,
-                "本期已封账，无法继续下达命令。",
+                "本期已封账，无法继续下达首季命令。",
                 hash,
                 World.Day);
         }
@@ -247,7 +259,9 @@ public sealed class CampaignSession
         disclosures.ToArray(),
         MilitaryDirective,
         GovernanceDirective,
-        StrategyDirective);
+        StrategyDirective,
+        TheaterDirective,
+        GrandCampaign);
 
     public static CampaignSession FromSessionSnapshot(Scenario scenario, SessionSnapshot snapshot, string[]? packOrder = null) =>
         new(scenario, snapshot, packOrder);
@@ -291,7 +305,9 @@ public sealed class CampaignSession
                 trimmedDisclosures,
                 MilitaryDirective,
                 GovernanceDirective,
-                StrategyDirective);
+                StrategyDirective,
+                TheaterDirective,
+                null);
             return new CampaignSession(Scenario, forkSnap, PackOrder);
         }
 
@@ -350,6 +366,25 @@ public sealed class CampaignSession
             ActivePolicy,
             Sequence);
     }
+
+    public CommandReceipt EnterGrandCampaignMode(TheaterTopology map, string issuer = "player")
+    {
+        if (GrandCampaign is { Active: true })
+            return Submit(CommandEnvelope.StartGrandCampaign(NextRequestId(issuer)), CurrentRevision);
+        GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
+        return Submit(CommandEnvelope.StartGrandCampaign(NextRequestId(issuer)), CurrentRevision);
+    }
+
+    public CommandReceipt AdvanceGrandCampaignDays(TheaterTopology map, int days, bool stopOnEvent = false, string issuer = "player")
+    {
+        if (GrandCampaign is not { Active: true })
+            GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
+        GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign, this, map, days, stopOnEvent);
+        return Submit(CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent), CurrentRevision);
+    }
+
+    public CommandReceipt ResolveGrandDecision(string choiceId, string issuer = "player") =>
+        Submit(CommandEnvelope.ResolveGrandDecision(NextRequestId(issuer), choiceId), CurrentRevision);
 
     private (bool Ok, RejectReason Reason, string Message) TryApply(CommandEnvelope envelope)
     {
@@ -547,6 +582,49 @@ public sealed class CampaignSession
                 };
                 StrategyDirective = preserved;
                 return (true, RejectReason.None, $"国家战略愿景已更新：{HistoryStrategyEngine.ModeLabel(preserved.Mode)} · 「{preserved.VisionTitle}」（原愿景：{preserved.OriginalVisionTitle}）");
+
+            case CommandKind.SetTheaterOrder:
+                if (p.TheaterDirective is not { } tDir || string.IsNullOrWhiteSpace(tDir.QueryFrom) || string.IsNullOrWhiteSpace(tDir.QueryTo))
+                    return (false, RejectReason.InvalidParameter, "缺少东亚战区指令参数。");
+                TheaterDirective = tDir;
+                int blk = (tDir.BlockedZones?.Length ?? 0) + (tDir.ClosedCorridors?.Length ?? 0);
+                return (true, RejectReason.None, $"东亚战区部署已更新：主通道 {tDir.QueryFrom} → {tDir.QueryTo}（封锁/断路 {blk} 处）");
+
+            case CommandKind.EnterGrandCampaign:
+                if (GrandCampaign is not { Active: true })
+                    return (false, RejectReason.InvalidParameter, "请通过 EnterGrandCampaignMode 传入东亚拓扑初始化大战略续局。");
+                return (true, RejectReason.None, $"已转入 1936–1949 大战略连续推演（起点：{GrandCampaign.Date:yyyy-MM-dd}）");
+
+            case CommandKind.StepGrandCampaign:
+                if (GrandCampaign is not { Active: true })
+                    return (false, RejectReason.InvalidParameter, "尚未进入 1936–1949 大战略续局。");
+                return (true, RejectReason.None, $"大战略已推进至 {GrandCampaign.Date:yyyy-MM-dd}（第 {GrandCampaign.Day:N0} 日 · {GrandCampaign.WorldOrderTitle}）");
+
+            case CommandKind.ResolveGrandDecision:
+                if (GrandCampaign is not { Active: true, PendingDecision: not null })
+                    return (false, RejectReason.NotFound, "当前没有待批复的多年度历史危机或列强提案。");
+                if (string.IsNullOrWhiteSpace(p.GrandChoiceId))
+                    return (false, RejectReason.InvalidParameter, "缺少决策选项编号。");
+                try
+                {
+                    var (nextState, applied) = GrandCampaignEngine.ResolveDecision(GrandCampaign, p.GrandChoiceId);
+                    GrandCampaign = nextState;
+                    // Propagate blockade toggle directly into East Asia 15-zone TheaterDirective!
+                    if (applied.EnableEastSeaBlockade)
+                    {
+                        var curBlk = new HashSet<string>(TheaterDirective.BlockedZones ?? [], StringComparer.Ordinal) { "ES" };
+                        TheaterDirective = TheaterDirective with { BlockedZones = curBlk.Order(StringComparer.Ordinal).ToArray() };
+                    }
+                    else if (applied.ClearSeaBlockades)
+                    {
+                        TheaterDirective = TheaterDirective with { BlockedZones = [] };
+                    }
+                    return (true, RejectReason.None, $"已拍板：{applied.Title}（{applied.Consequence}）");
+                }
+                catch (ArgumentException ex)
+                {
+                    return (false, RejectReason.InvalidParameter, ex.Message);
+                }
 
             default:
                 return (false, RejectReason.InvalidParameter, $"不支持的指令类型 {envelope.Kind}");

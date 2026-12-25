@@ -1,0 +1,321 @@
+using Godot;
+using System;
+using System.Linq;
+using Tide.Sim;
+
+namespace Tide.Client.UI;
+
+/// <summary>
+/// Stage 07 (S7-B) 1936–1949+ Multi-Year Coupled Grand Strategy Console:
+/// multi-scale time progression (+7d/+30d/+90d/+1y/next-event/1949/sandbox 1950+),
+/// real coupled daily resource flows, multi-year trend chart, and condition-gated world chronicle.
+/// </summary>
+public sealed partial class GrandCampaignView : Panel
+{
+    private readonly Font font;
+    private readonly TheaterTopology topology;
+    private readonly Texture2D[] portraits;
+    private CampaignSession? session;
+
+    private readonly Label headerMeta;
+    private readonly GrandMetricsWidget metricsWidget;
+    private readonly GrandTrendChartWidget trendWidget;
+    private readonly Panel decisionCard;
+    private readonly Label decBadge, decTitle, decBrief, decAdvisor;
+    private readonly CirclePortrait decAvatar;
+    private readonly VBoxContainer decChoicesBox;
+    private readonly ScrollContainer chronicleScroll;
+    private readonly VBoxContainer chronicleBox;
+    private readonly Label qilinBrief;
+    private readonly Button btnStep7, btnStep30, btnStep90, btnStep365, btnNextEvt, btnTo1949, btnSandbox1950;
+
+    public event Action<int, bool>? AdvanceRequested;
+    public event Action<string>? DecisionChosen;
+    public event Action? EnableSandboxRequested;
+    public event Action? SaveRequested;
+    public event Action? CloseRequested;
+
+    public GrandCampaignView(Font font, TheaterTopology topology, Texture2D[] portraits)
+    {
+        this.font = font;
+        this.topology = topology;
+        this.portraits = portraits;
+
+        Position = new(100, 118);
+        Size = new(1130, 656);
+        Visible = false;
+        ZIndex = 35;
+        AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024fa"), ThemeTokens.Gold, 8, 2, 20, new(0, 6)));
+
+        ThemeTokens.MakeLabel(this, "第 07 阶段 S7-B  /  1936–1949 跨系统耦合大战略", 22, 12, 340, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "十四年大战略续局与动态编年史", 22, 30, 360, 30, 22, ThemeTokens.PaperLight, font);
+        headerMeta = ThemeTokens.MakeLabel(this, "", 380, 36, 688, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
+        ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
+
+        // Multi-scale time bar
+        var bar = new Panel { Position = new(22, 68), Size = new(1086, 42) };
+        bar.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0f2b30"), ThemeTokens.BrassLine, 6, 1));
+        AddChild(bar);
+        ThemeTokens.MakeLabel(bar, "多尺度连续推演：", 14, 9, 114, 24, 12, ThemeTokens.Gold, font);
+        btnStep7 = ThemeTokens.MakeButton(bar, "+7 日", 132, 7, 74, 28, 12, font, () => AdvanceRequested?.Invoke(7, false));
+        btnStep30 = ThemeTokens.MakeButton(bar, "+30 日", 214, 7, 80, 28, 12, font, () => AdvanceRequested?.Invoke(30, false));
+        btnStep90 = ThemeTokens.MakeButton(bar, "+90 日", 302, 7, 80, 28, 12, font, () => AdvanceRequested?.Invoke(90, false));
+        btnStep365 = ThemeTokens.MakeButton(bar, "+1 年", 390, 7, 78, 28, 12, font, () => AdvanceRequested?.Invoke(365, false));
+        btnNextEvt = ThemeTokens.MakeButton(bar, "推进至下个历史节点", 478, 7, 162, 28, 12, font, () => AdvanceRequested?.Invoke(5200, true));
+        btnTo1949 = ThemeTokens.MakeButton(bar, "推演至 1949 年底", 648, 7, 152, 28, 12, font, () => AdvanceRequested?.Invoke(5200, false), primary: true);
+        btnSandbox1950 = ThemeTokens.MakeButton(bar, "切入 1950+ 无限沙盒", 812, 7, 164, 28, 11, font, () => EnableSandboxRequested?.Invoke());
+        ThemeTokens.MakeButton(bar, "保存存档", 986, 7, 86, 28, 12, font, () => SaveRequested?.Invoke());
+
+        // Left Pane: Coupled Metrics + Multi-Year Trend Chart
+        var leftTop = new Panel { Position = new(22, 120), Size = new(540, 206) };
+        leftTop.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
+        AddChild(leftTop);
+        ThemeTokens.MakeLabel(leftTop, "跨系统每日真实耦合总账（油路 · 备件 · 军务 · 民生 · 财政）", 14, 8, 512, 20, 11, ThemeTokens.Gold, font);
+        metricsWidget = new GrandMetricsWidget(font) { Position = new(12, 32), Size = new(516, 166) };
+        leftTop.AddChild(metricsWidget);
+
+        var leftBot = new Panel { Position = new(22, 334), Size = new(540, 232) };
+        leftBot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
+        AddChild(leftBot);
+        ThemeTokens.MakeLabel(leftBot, "1936–1949+ 多年度国力演化曲线（满意度 · 民生覆盖 · 燃油 · 备件）", 14, 8, 512, 20, 11, ThemeTokens.Gold, font);
+        trendWidget = new GrandTrendChartWidget(font) { Position = new(12, 32), Size = new(516, 192) };
+        leftBot.AddChild(trendWidget);
+
+        // Right Pane: Interactive Crisis / AI Proposal Card + Archival Parchment Chronicle
+        var rightSheet = new Panel { Position = new(574, 120), Size = new(534, 446) };
+        rightSheet.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
+        AddChild(rightSheet);
+        ThemeTokens.MakeLabel(rightSheet, "1936–1949+ 动态世界编年史与列强自主提案（可亲自拍板改写历史）", 16, 10, 502, 22, 12, ThemeTokens.PaperInk, font);
+        rightSheet.AddChild(new ColorRect { Position = new(16, 35), Size = new(502, 1), Color = ThemeTokens.PaperRule });
+
+        // Interactive Crisis & 7-Nation AI Proposal Action Card (visible when PendingDecision != null)
+        decisionCard = new Panel { Position = new(14, 42), Size = new(506, 268), Visible = false, ClipContents = true };
+        decisionCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0d292f"), ThemeTokens.Gold, 6, 2, 10));
+        rightSheet.AddChild(decisionCard);
+
+        decBadge = ThemeTokens.MakeLabel(decisionCard, "", 14, 8, 478, 16, 10, ThemeTokens.GoldBright, font);
+        decTitle = ThemeTokens.MakeLabel(decisionCard, "", 14, 24, 478, 22, 14, ThemeTokens.PaperLight, font);
+        decBrief = ThemeTokens.MakeLabel(decisionCard, "", 14, 48, 478, 36, 11, ThemeTokens.Foreground, font,
+            HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+
+        decAvatar = new CirclePortrait { Position = new(14, 88), Size = new(34, 34), RimColor = ThemeTokens.Gold, RimWidth = 1.5f };
+        decisionCard.AddChild(decAvatar);
+        decAdvisor = ThemeTokens.MakeLabel(decisionCard, "", 56, 86, 436, 38, 10, ThemeTokens.Mint, font,
+            HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
+
+        decChoicesBox = new VBoxContainer { Position = new(14, 128), Size = new(478, 132) };
+        decChoicesBox.AddThemeConstantOverride("separation", 5);
+        decisionCard.AddChild(decChoicesBox);
+
+        chronicleScroll = new ScrollContainer
+        {
+            Position = new(14, 42),
+            Size = new(506, 394),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
+        };
+        rightSheet.AddChild(chronicleScroll);
+        chronicleBox = new VBoxContainer { CustomMinimumSize = new(494, 0), Size = new(494, 0) };
+        chronicleBox.AddThemeConstantOverride("separation", 8);
+        chronicleScroll.AddChild(chronicleBox);
+
+        // Bottom Qilin summary bar
+        var qBox = new Panel { Position = new(22, 574), Size = new(1086, 64) };
+        qBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("113137"), ThemeTokens.BrassLine, 6, 1));
+        AddChild(qBox);
+        var qFace = new CirclePortrait { Position = new(10, 8), Size = new(48, 48), RimColor = ThemeTokens.Gold, RimWidth = 1.8f };
+        qFace.SetTexture(portraits[0]);
+        qBox.AddChild(qFace);
+        ThemeTokens.MakeLabel(qBox, "麒麟 · 国家协调委员会主席（长周期战略总览）", 68, 6, 380, 18, 11, ThemeTokens.Gold, font);
+        qilinBrief = ThemeTokens.MakeLabel(qBox, "", 68, 24, 1004, 36, 11, ThemeTokens.Foreground, font,
+            HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+    }
+
+    public void Bind(CampaignSession session)
+    {
+        this.session = session;
+        var gc = session.GrandCampaign ?? GrandCampaignEngine.InitializeFromSession(session, topology);
+        bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
+        bool at1949 = gc.Reached1949End && !sandbox;
+
+        headerMeta.Text = $"{gc.Date:yyyy / MM / dd}（第 {gc.Day:N0} 日） · {gc.WorldOrderTitle} · {(sandbox ? "无限沙盒" : "动态战役")}";
+        headerMeta.AddThemeColorOverride("font_color", sandbox ? ThemeTokens.GoldBright : gc.Reached1949End ? ThemeTokens.Mint : ThemeTokens.Foreground);
+
+        btnStep7.Disabled = btnStep30.Disabled = btnStep90.Disabled = btnStep365.Disabled = btnNextEvt.Disabled = btnTo1949.Disabled = at1949;
+        btnTo1949.Text = sandbox ? "+3 年自由演化" : at1949 ? "已达 1949 年底" : "推演至 1949 年底";
+        ThemeTokens.StyleButton(btnSandbox1950, active: sandbox, primary: at1949);
+
+        metricsWidget.SetState(gc);
+        trendWidget.SetHistory(gc.YearlyHistory);
+        RenderPendingDecision(gc.PendingDecision);
+        RenderChronicle(gc);
+
+        qilinBrief.Text = gc.Reached1949End
+            ? $"十四年大战略里程碑已抵达（{gc.Date:yyyy-MM-dd}）：世界步入「{gc.WorldOrderTitle}」，满意度 {gc.Satisfaction:F2}、民生覆盖 {gc.HouseholdCoveragePct}%、累计断供 {gc.TotalShortageDays} 日。{(sandbox ? "沙盒模式下可继续推进至 1950 年代。" : "可点击上方「切入 1950+ 无限沙盒」继续自由演化。")}"
+            : $"当前日期 {gc.Date:yyyy-MM-dd}，国产控制件替代进度 {gc.DomesticSubstitutionProgress}%，东亚外事阶梯「{DiplomacyEngine.StageLabel((CoalitionStage)gc.CoalitionStageIndex)}」。任意修改外交、军务、工民或东亚封锁策略都会即时影响后续每日耦合账目。";
+    }
+
+    private void RenderPendingDecision(GrandDecisionPrompt? prompt)
+    {
+        foreach (var child in decChoicesBox.GetChildren()) child.QueueFree();
+        if (prompt == null)
+        {
+            decisionCard.Visible = false;
+            chronicleScroll.Position = new(14, 42);
+            chronicleScroll.Size = new(506, 394);
+            return;
+        }
+
+        decisionCard.Visible = true;
+        chronicleScroll.Position = new(14, 318);
+        chronicleScroll.Size = new(506, 118);
+
+        string kindLabel = prompt.Kind switch
+        {
+            GrandProposalKind.AiTradeOffer => "列强 AI 自主商贸提案",
+            GrandProposalKind.AiBlockadeWarning => "多国 AI 自主限贸照会",
+            GrandProposalKind.TechExportRequest => "列强 AI 工业标准邀约",
+            GrandProposalKind.AiPeaceMediation => "重大国际斡旋急电",
+            _ => "历史转折危机决策"
+        };
+        decBadge.Text = $"[{kindLabel}] {prompt.TriggerDate:yyyy-MM-dd} · 发起方：{prompt.InitiatorName}";
+        decTitle.Text = prompt.Title;
+        decBrief.Text = prompt.Briefing;
+        int avIdx = Math.Clamp(prompt.AdvisorIndex, 0, portraits.Length - 1);
+        decAvatar.SetTexture(portraits[avIdx]);
+        decAdvisor.Text = prompt.AdvisorAdvice;
+
+        for (int i = 0; i < prompt.Choices.Length; i++)
+        {
+            var c = prompt.Choices[i];
+            string cid = c.Id;
+            var btn = new Button
+            {
+                CustomMinimumSize = new(476, 40),
+                Size = new(476, 40),
+                MouseDefaultCursorShape = CursorShape.PointingHand
+            };
+            ThemeTokens.StyleButton(btn, active: false, primary: i == 0, danger: c.EnableEastSeaBlockade);
+            btn.Pressed += () => DecisionChosen?.Invoke(cid);
+            decChoicesBox.AddChild(btn);
+
+            Color tCol = i == 0 ? ThemeTokens.Ink : ThemeTokens.PaperLight;
+            Color sCol = i == 0 ? new Color("1b3536") : ThemeTokens.Mint;
+            ThemeTokens.MakeLabel(btn, $"{i + 1}. {c.Title}", 10, 2, 456, 19, 12, tCol, font);
+            ThemeTokens.MakeLabel(btn, c.Consequence, 10, 20, 456, 17, 10, sCol, font);
+        }
+    }
+
+    private void RenderChronicle(GrandCampaignState gc)
+    {
+        foreach (var child in chronicleBox.GetChildren()) child.QueueFree();
+        foreach (var ev in gc.Chronicle.Reverse())
+        {
+            var card = new Panel { CustomMinimumSize = new(492, 86), Size = new(492, 86), ClipContents = true };
+            card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(
+                ev.IsAlert ? new Color("f4dfd6") : new Color("ebe0c6"),
+                ev.IsAlert ? ThemeTokens.Vermilion : ThemeTokens.PaperBorder, 4, 1));
+            chronicleBox.AddChild(card);
+
+            ThemeTokens.MakeLabel(card, $"{ev.Date:yyyy-MM-dd}  ·  {ev.EraTag}", 10, 5, 220, 16, 10,
+                ev.IsAlert ? ThemeTokens.Vermilion : new Color("1f6b56"), font);
+            ThemeTokens.MakeLabel(card, ev.Title, 10, 22, 472, 20, 12, ThemeTokens.PaperInk, font);
+            ThemeTokens.MakeLabel(card, $"{ev.Cause} {ev.Impact}", 10, 44, 472, 38, 10, ThemeTokens.PaperMuted, font,
+                HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+        }
+    }
+}
+
+internal sealed partial class GrandMetricsWidget(Font font) : Control
+{
+    private GrandCampaignState? gc;
+    public void SetState(GrandCampaignState state) { gc = state; QueueRedraw(); }
+
+    public override void _Draw()
+    {
+        if (gc == null) return;
+        var f = gc.LastFlow;
+        (string Label, string Val, string Delta, Color Col)[] cards =
+        [
+            ("战略燃油储备", $"{gc.Fuel:N0}", $"日净 {f.FuelDelta:+0;-0;0} (海运+{f.MaritimeFuelImport})", gc.Fuel > 2000 ? ThemeTokens.Gold : ThemeTokens.Alert),
+            ("精密控制件", $"{gc.ControlUnits:N0}", $"替代 {gc.DomesticSubstitutionProgress}% · 日{f.ControlDelta:+0;-0;0}", gc.SubstitutionComplete ? ThemeTokens.Mint : ThemeTokens.Amber),
+            ("工业品与财政", $"{gc.Goods:N0}件 / {gc.Treasury:N0}", $"财政日{f.TreasuryDelta:+0;-0;0}", ThemeTokens.PaperLight),
+            ("民生覆盖 / 在岗", $"{gc.HouseholdCoveragePct}% / {gc.EmploymentPct}%", $"满意度 {gc.Satisfaction:F2}", gc.HouseholdCoveragePct >= 90 ? ThemeTokens.Mint : ThemeTokens.Amber),
+            ("三军战备 / 耗油", $"{gc.MilitaryReadinessPct}%", $"日军耗 -{f.MilitaryFuelUpkeep} 油", gc.MilitaryReadinessPct >= 85 ? ThemeTokens.Mint : ThemeTokens.Alert),
+            ("外事联署 / 危机", DiplomacyEngine.StageLabel((CoalitionStage)gc.CoalitionStageIndex), $"危机 {gc.Crisis} · 缺供 {gc.TotalShortageDays}日", gc.CoalitionStageIndex >= 3 ? ThemeTokens.Alert : ThemeTokens.Mint)
+        ];
+
+        for (int i = 0; i < cards.Length; i++)
+        {
+            int col = i % 2;
+            int row = i / 2;
+            var rect = new Rect2(col * 260, row * 55, 252, 49);
+            DrawRect(rect, new Color("112f35"));
+            DrawRect(rect, ThemeTokens.BrassLine, false, 1f);
+            var c = cards[i];
+            DrawString(font, rect.Position + new Vector2(10, 16), c.Label, HorizontalAlignment.Left, 130, 10, ThemeTokens.Dim);
+            DrawString(font, rect.Position + new Vector2(10, 38), c.Val, HorizontalAlignment.Left, 140, 14, c.Col);
+            DrawString(font, rect.Position + new Vector2(126, 37), c.Delta, HorizontalAlignment.Right, 118, 10, ThemeTokens.Foreground);
+        }
+    }
+}
+
+internal sealed partial class GrandTrendChartWidget(Font font) : Control
+{
+    private GrandYearlyPoint[] pts = [];
+    public void SetHistory(GrandYearlyPoint[] history) { pts = history; QueueRedraw(); }
+
+    public override void _Draw()
+    {
+        var plot = new Rect2(38, 10, Size.X - 50, Size.Y - 46);
+        DrawRect(plot, new Color("08191c"));
+        DrawRect(plot, ThemeTokens.BrassLine, false, 1f);
+
+        for (int g = 0; g <= 4; g++)
+        {
+            float y = plot.Position.Y + plot.Size.Y * g / 4f;
+            DrawLine(new(plot.Position.X, y), new(plot.End.X, y), new Color("d7b06b1c"), 1f);
+            DrawString(font, new Vector2(2, y + 4), $"{100 - g * 25}%", HorizontalAlignment.Right, 32, 9, ThemeTokens.Dim);
+        }
+
+        if (pts.Length >= 2)
+        {
+            void DrawSeries(Func<GrandYearlyPoint, float> selector, Color col)
+            {
+                var line = new Vector2[pts.Length];
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    float x = plot.Position.X + plot.Size.X * i / (pts.Length - 1f);
+                    float v = Math.Clamp(selector(pts[i]), 0f, 1f);
+                    float y = plot.End.Y - plot.Size.Y * v;
+                    line[i] = new(x, y);
+                }
+                DrawPolyline(line, col, 2.2f, true);
+                DrawCircle(line[^1], 3.5f, col);
+            }
+
+            DrawSeries(p => p.SatisfactionPermille / 10000f, ThemeTokens.GoldBright);
+            DrawSeries(p => p.HouseholdCoveragePct / 100f, ThemeTokens.Mint);
+            DrawSeries(p => MathF.Min(1f, p.Fuel / 30000f), new Color("86c5da"));
+            DrawSeries(p => MathF.Min(1f, p.ControlUnits / 1500f), ThemeTokens.Amber);
+
+            // X-axis year ticks
+            int step = Math.Max(1, pts.Length / 6);
+            for (int i = 0; i < pts.Length; i += step)
+            {
+                float x = plot.Position.X + plot.Size.X * i / (pts.Length - 1f);
+                DrawString(font, new Vector2(x - 16, plot.End.Y + 14), pts[i].Year.ToString(), HorizontalAlignment.Center, 32, 9, ThemeTokens.Dim);
+            }
+            if ((pts.Length - 1) % step != 0)
+                DrawString(font, new Vector2(plot.End.X - 24, plot.End.Y + 14), pts[^1].Year.ToString(), HorizontalAlignment.Center, 32, 9, ThemeTokens.Gold);
+        }
+        else
+        {
+            DrawString(font, plot.Position + new Vector2(0, plot.Size.Y * 0.5f), "点击上方「+1年」或「推演至 1949 年底」生成多年国力曲线",
+                HorizontalAlignment.Center, plot.Size.X, 11, ThemeTokens.Dim);
+        }
+
+        // Legend
+        DrawString(font, new Vector2(38, Size.Y - 6), "■ 金=满意度   ■ 绿=民生覆盖   ■ 蓝=战略燃油   ■ 琥珀=控制件备件",
+            HorizontalAlignment.Left, Size.X - 44, 10, ThemeTokens.Foreground);
+    }
+}

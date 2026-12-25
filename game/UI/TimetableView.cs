@@ -10,9 +10,16 @@ namespace Tide.Client.UI;
 /// shared bidirectional track load bar + per-train departure -> evening arrival -> next-morning availability.
 /// Strictly consumes authoritative ForecastSchedule produced by Tide.Sim.ForecastEngine.
 /// </summary>
-public sealed partial class TimetableView(Font font) : Control
+public sealed partial class TimetableView : Control
 {
+    private readonly Font font;
     private ForecastComparison? comparison;
+
+    public TimetableView(Font font)
+    {
+        this.font = font;
+        MouseFilter = MouseFilterEnum.Ignore;
+    }
 
     public void SetComparison(ForecastComparison? cmp)
     {

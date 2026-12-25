@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../src/Tide.Sim/Tide.Sim.csproj"/>
     <EmbeddedResource Include="../content/base/first_telegram.json" LogicalName="scenario.json" />
+    <EmbeddedResource Include="../content/scenarios/east_asia_1936.json" LogicalName="east_asia_1936.json" />
     <EmbeddedResource Include="../content/mods/relief/manifest.json" LogicalName="mods/relief/manifest.json" />
     <EmbeddedResource Include="../content/mods/relief/routes.json" LogicalName="mods/relief/routes.json" />
     <EmbeddedResource Include="../ui09/art/terrain.png" LogicalName="terrain.png" />

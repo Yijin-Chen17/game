@@ -25,7 +25,11 @@ public enum CommandKind
     CancelDisclosure,
     SetMilitaryOrder,
     SetGovernanceOrder,
-    SetStrategyVision
+    SetStrategyVision,
+    SetTheaterOrder,
+    EnterGrandCampaign,
+    StepGrandCampaign,
+    ResolveGrandDecision
 }
 
 public enum ReceiptStatus
@@ -75,7 +79,11 @@ public sealed record CommandPayload(
     string? DisclosureId = null,
     MilitaryDirective? MilitaryDirective = null,
     GovernanceDirective? GovernanceDirective = null,
-    StrategyDirective? StrategyDirective = null);
+    StrategyDirective? StrategyDirective = null,
+    TheaterDirective? TheaterDirective = null,
+    int? GrandStepDays = null,
+    bool? StopOnEvent = null,
+    string? GrandChoiceId = null);
 
 public sealed record CommandEnvelope(
     RequestId RequestId,
@@ -138,6 +146,18 @@ public sealed record CommandEnvelope(
 
     public static CommandEnvelope StrategyVision(RequestId id, StrategyDirective directive, string? note = null) =>
         new(id, CommandKind.SetStrategyVision, new(StrategyDirective: directive), note);
+
+    public static CommandEnvelope TheaterOrder(RequestId id, TheaterDirective directive, string? note = null) =>
+        new(id, CommandKind.SetTheaterOrder, new(TheaterDirective: directive), note);
+
+    public static CommandEnvelope StartGrandCampaign(RequestId id, string? note = null) =>
+        new(id, CommandKind.EnterGrandCampaign, new(), note);
+
+    public static CommandEnvelope AdvanceGrandCampaign(RequestId id, int days, bool stopOnEvent = false, string? note = null) =>
+        new(id, CommandKind.StepGrandCampaign, new(GrandStepDays: days, StopOnEvent: stopOnEvent), note);
+
+    public static CommandEnvelope ResolveGrandDecision(RequestId id, string choiceId, string? note = null) =>
+        new(id, CommandKind.ResolveGrandDecision, new(GrandChoiceId: choiceId), note);
 }
 
 public sealed record CommandReceipt(

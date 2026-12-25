@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../Tide.Sim/Tide.Sim.csproj" />
     <None Include="../../content/base/*.json" Link="content/base/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../content/scenarios/*.json" Link="content/scenarios/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../content/mods/**/*" Link="content/mods/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

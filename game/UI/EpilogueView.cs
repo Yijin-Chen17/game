@@ -27,6 +27,7 @@ public sealed partial class EpilogueView : Control
     private CampaignSession? boundSession;
 
     public event Action<int, string>? RetryBranchRequested;
+    public event Action? ContinueGrandCampaignRequested;
     public event Action? SaveEpilogueRequested;
     public event Action? RestartRequested;
     public event Action? CloseRequested;
@@ -141,9 +142,10 @@ public sealed partial class EpilogueView : Control
             HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
 
         // Footer controls
-        ThemeTokens.MakeButton(frame, "返回当前地图查账", 24, 622, 180, 38, 13, font, () => { Visible = false; CloseRequested?.Invoke(); });
-        ThemeTokens.MakeButton(frame, "保存复盘档案", 218, 622, 154, 38, 13, font, () => SaveEpilogueRequested?.Invoke());
-        ThemeTokens.MakeButton(frame, "开启新一局试玩", 956, 622, 180, 38, 14, font, () => { Visible = false; RestartRequested?.Invoke(); }, primary: true);
+        ThemeTokens.MakeButton(frame, "返回当前地图查账", 24, 622, 174, 38, 13, font, () => { Visible = false; CloseRequested?.Invoke(); });
+        ThemeTokens.MakeButton(frame, "保存复盘档案", 210, 622, 146, 38, 13, font, () => SaveEpilogueRequested?.Invoke());
+        ThemeTokens.MakeButton(frame, "转入 1936–1949 大战略续局 →", 666, 622, 274, 38, 14, font, () => { Visible = false; ContinueGrandCampaignRequested?.Invoke(); }, primary: true);
+        ThemeTokens.MakeButton(frame, "开启新一局试玩", 956, 622, 180, 38, 13, font, () => { Visible = false; RestartRequested?.Invoke(); });
     }
 
     public void Open(EpilogueReport ep, CampaignSession? session = null)

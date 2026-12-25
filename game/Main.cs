@@ -16,11 +16,12 @@ namespace Tide.Client;
 /// </summary>
 public partial class Main : Control
 {
-    private enum DrawerMode { None, Dispatch, Cabinet, Inbox, Diplomacy, Military, Governance, Vision, Archive, Presets, Mods }
+    private enum DrawerMode { None, Dispatch, Cabinet, Inbox, Diplomacy, Military, Governance, Vision, Theater, Grand, Archive, Presets, Mods }
     private enum DispatchSheetTab { Comparison, Timetable }
 
     private readonly double[] seconds = [8, 4, 2, 1, .25];
     private Scenario baseScenario = null!;
+    private TheaterTopology eastAsiaMap = null!;
     private CompiledContent compiledContent = null!;
     private Scenario scenario => compiledContent.Scenario;
     private string[] activeModDirs = [];
@@ -40,8 +41,11 @@ public partial class Main : Control
     private MilitaryView militaryView = null!;
     private GovernanceView governanceView = null!;
     private VisionArchiveView visionView = null!;
+    private TheaterMapView theaterView = null!;
+    private GrandCampaignView grandView = null!;
     private ModManagerView modManagerView = null!;
     private Button visionPillBtn = null!;
+    private Button theaterPillBtn = null!;
     private EventModal eventModal = null!;
     private EpilogueView epilogueView = null!;
     private SearchOverlay searchOverlay = null!;
@@ -166,6 +170,7 @@ public partial class Main : Control
         try
         {
             baseScenario = Scenario.Load(System.Text.Encoding.UTF8.GetString(ResourceBytes("scenario.json")));
+            eastAsiaMap = TheaterTopology.Load(System.Text.Encoding.UTF8.GetString(ResourceBytes("east_asia_1936.json")));
             compiledContent = PackCompiler.BaseOnly(baseScenario);
             terrain = Texture("terrain.png");
             train = Texture("train.png");
@@ -191,6 +196,9 @@ public partial class Main : Control
 
             var args = OS.GetCmdlineUserArgs();
             if (args.Contains("--smoke")) Smoke();
+            else if (args.Contains("--capture-grand-crisis")) CaptureGrandCrisis();
+            else if (args.Contains("--capture-grand")) CaptureGrand();
+            else if (args.Contains("--capture-theater")) CaptureTheater();
             else if (args.Contains("--capture-vision")) CaptureVision();
             else if (args.Contains("--capture-governance")) CaptureGovernance();
             else if (args.Contains("--capture-military")) CaptureMilitary();
@@ -279,6 +287,19 @@ public partial class Main : Control
         visionView.CloseRequested += () => SetDrawer(DrawerMode.None);
         AddChild(visionView);
 
+        theaterView = new TheaterMapView(font, eastAsiaMap, terrain, cabinetPortraits[3], cabinetPortraits[1]);
+        theaterView.TheaterCommitted += OnTheaterCommitted;
+        theaterView.CloseRequested += () => SetDrawer(DrawerMode.None);
+        AddChild(theaterView);
+
+        grandView = new GrandCampaignView(font, eastAsiaMap, cabinetPortraits);
+        grandView.AdvanceRequested += OnGrandAdvance;
+        grandView.DecisionChosen += OnGrandDecisionChosen;
+        grandView.EnableSandboxRequested += OnGrandEnableSandbox;
+        grandView.SaveRequested += QuickSave;
+        grandView.CloseRequested += () => SetDrawer(DrawerMode.None);
+        AddChild(grandView);
+
         modManagerView = new ModManagerView(font, baseScenario);
         modManagerView.ApplyRequested += ApplyCompiledMods;
         modManagerView.CloseRequested += () => SetDrawer(DrawerMode.None);
@@ -299,6 +320,7 @@ public partial class Main : Control
 
         epilogueView = new EpilogueView(font, cabinetPortraits);
         epilogueView.RetryBranchRequested += (cpDay, lbl) => ForkFromCheckpoint(cpDay, lbl);
+        epilogueView.ContinueGrandCampaignRequested += OpenGrandCampaign;
         epilogueView.SaveEpilogueRequested += QuickSave;
         epilogueView.RestartRequested += () => { Restart(planIndex); MaybeOpenPendingEvent(); };
         AddChild(epilogueView);
@@ -455,7 +477,10 @@ public partial class Main : Control
             milestonePills.Add((m.Day, m.Label, btn, sub));
         }
 
-        // Top-strip brass pill for Future Archive, National Vision & Sandbox Mode (Hotkey H)
+        // Symmetric top-strip brass pills flanking the 7 milestone pills:
+        // Left: East Asia 15-Zone Strategic Theater (T) | Right: Future Archive & National Vision (H)
+        theaterPillBtn = ThemeTokens.MakeButton(this, "东亚十五区战区 (T)", 100, 72, 216, 30, 12, font,
+            () => SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater));
         visionPillBtn = ThemeTokens.MakeButton(this, "未来档案馆 · 国家愿景 (H)", 1012, 72, 218, 30, 12, font,
             () => SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision));
     }
@@ -693,7 +718,7 @@ public partial class Main : Control
         btnReliefOff = ThemeTokens.MakeButton(cardBg, "关闭", 384, 146, 50, 26, 11, font, () => { draftAllowRelief = false; TriggerForecast(); });
         btnReliefOn = ThemeTokens.MakeButton(cardBg, "启用", 440, 146, 50, 26, 11, font, () => { draftAllowRelief = true; TriggerForecast(); });
 
-        cardBg.AddChild(new ColorRect { Position = new(16, 184), Size = new(474, 1), Color = ThemeTokens.BrassLine });
+        cardBg.AddChild(new ColorRect { Position = new(16, 184), Size = new(474, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
         ThemeTokens.MakeLabel(cardBg, "即时手动物流", 16, 198, 120, 26, 12, ThemeTokens.Gold, font);
         btnShipFuel = ThemeTokens.MakeButton(cardBg, "+ 增发 500 份油 (S→A)", 168, 196, 178, 28, 12, font, SubmitManualFuelOrder);
         btnCancelShip = ThemeTokens.MakeButton(cardBg, "撤回末笔未发单", 354, 196, 136, 28, 12, font, WithdrawLastManualOrder, danger: true);
@@ -711,7 +736,7 @@ public partial class Main : Control
         btnH30 = ThemeTokens.MakeButton(sheet, "30 日", 374, 10, 52, 24, 11, font, () => { forecastHorizon = 30; TriggerForecast(); }, onPaper: true);
         btnH90 = ThemeTokens.MakeButton(sheet, "至期末", 432, 10, 58, 24, 11, font, () => { forecastHorizon = 90; TriggerForecast(); }, onPaper: true);
 
-        sheet.AddChild(new ColorRect { Position = new(16, 40), Size = new(474, 1), Color = ThemeTokens.PaperRule });
+        sheet.AddChild(new ColorRect { Position = new(16, 40), Size = new(474, 1), Color = ThemeTokens.PaperRule, MouseFilter = MouseFilterEnum.Ignore });
 
         fcBars = new ForecastBarsView(font) { Position = new(16, 46), Size = new(474, 152) };
         sheet.AddChild(fcBars);
@@ -920,6 +945,48 @@ public partial class Main : Control
             return;
         }
         SetDrawer(drawer == DrawerMode.Inbox ? DrawerMode.None : DrawerMode.Inbox);
+    }
+
+    private void OpenGrandCampaign()
+    {
+        if (session.GrandCampaign is not { Active: true })
+        {
+            var rc = session.EnterGrandCampaignMode(eastAsiaMap);
+            SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        }
+        SetDrawer(DrawerMode.Grand);
+    }
+
+    private void OnGrandDecisionChosen(string choiceId)
+    {
+        var rc = session.ResolveGrandDecision(choiceId);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        Refresh();
+    }
+
+    private void OnGrandAdvance(int days, bool stopOnEvent)
+    {
+        bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
+        int effDays = sandbox && days >= 5200 ? 365 * 3 : days;
+        var rc = session.AdvanceGrandCampaignDays(eastAsiaMap, effDays, stopOnEvent);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        Refresh();
+    }
+
+    private void OnGrandEnableSandbox()
+    {
+        var next = session.StrategyDirective with { Mode = VictoryMode.Sandbox };
+        var rc = session.Submit(CommandEnvelope.StrategyVision(session.NextRequestId("grand"), next), session.CurrentRevision);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        Refresh();
+    }
+
+    private void OnTheaterCommitted(TheaterDirective directive)
+    {
+        var env = CommandEnvelope.TheaterOrder(session.NextRequestId("theater"), directive);
+        var rc = session.Submit(env, session.CurrentRevision);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        Refresh();
     }
 
     private void OnStrategyCommitted(StrategyDirective directive)
@@ -1522,6 +1589,8 @@ public partial class Main : Control
             case Key.G: SetDrawer(drawer == DrawerMode.Military ? DrawerMode.None : DrawerMode.Military); break;
             case Key.N: SetDrawer(drawer == DrawerMode.Governance ? DrawerMode.None : DrawerMode.Governance); break;
             case Key.H: SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision); break;
+            case Key.T: SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater); break;
+            case Key.Y: OpenGrandCampaign(); break;
             default: return;
         }
         GetViewport().SetInputAsHandled();
@@ -1653,6 +1722,11 @@ public partial class Main : Control
         visionPillBtn.Text = $"档案馆 · {modeTag} (H)";
         ThemeTokens.StyleButton(visionPillBtn, active: visActive, primary: visActive);
 
+        bool thActive = drawer == DrawerMode.Theater;
+        int blkCnt = session.TheaterDirective.BlockedZones?.Length ?? 0;
+        theaterPillBtn.Text = blkCnt > 0 ? $"东亚15区 · 封锁{blkCnt} (T)" : "东亚十五区战区 (T)";
+        ThemeTokens.StyleButton(theaterPillBtn, active: thActive, primary: thActive);
+
         // Right inspector (dual-mode: Route Inspector vs Node Inspector)
         inspectorPanel.Visible = inspectorOpen;
         inspectorToggle.Text = inspectorOpen ? "收起" : "检视";
@@ -1780,6 +1854,8 @@ public partial class Main : Control
         militaryView.Visible = drawer == DrawerMode.Military;
         governanceView.Visible = drawer == DrawerMode.Governance;
         visionView.Visible = drawer == DrawerMode.Vision;
+        theaterView.Visible = drawer == DrawerMode.Theater;
+        grandView.Visible = drawer == DrawerMode.Grand;
         archivePanel.Visible = drawer == DrawerMode.Archive;
         presetPanel.Visible = drawer == DrawerMode.Presets;
         modManagerView.Visible = drawer == DrawerMode.Mods;
@@ -1791,6 +1867,8 @@ public partial class Main : Control
         if (militaryView.Visible) militaryView.Bind(session);
         if (governanceView.Visible) governanceView.Bind(session);
         if (visionView.Visible) visionView.Bind(session);
+        if (theaterView.Visible) theaterView.Bind(session);
+        if (grandView.Visible) grandView.Bind(session);
         if (archivePanel.Visible) RefreshArchive();
         if (presetPanel.Visible)
         {
@@ -2189,6 +2267,53 @@ public partial class Main : Control
             throw new Exception("s6d sandbox vision failed");
         visionView.Bind(session);
 
+        // Stage 07 (S7-A) smoke: 15-zone East Asia topology, multi-hop rerouting around East China Sea blockade, regional grids & port contention
+        var rDirect = TheaterMapEngine.FindEarliestRoute(eastAsiaMap, "IND", "EC");
+        var rDetour = TheaterMapEngine.FindEarliestRoute(eastAsiaMap, "IND", "EC", blockedZones: ["ES"]);
+        if (!rDirect.Reachable || rDirect.TotalDays != 4 || !rDetour.Reachable || rDetour.TotalDays != 5 || !rDetour.NodeIds.Contains("SC"))
+            throw new Exception("s7a multi-hop reroute mismatch");
+        var tRc = session.Submit(CommandEnvelope.TheaterOrder(session.NextRequestId("smoke"), new("IND", "EC", ["ES"])), session.CurrentRevision);
+        if (tRc.Status != ReceiptStatus.Accepted) throw new Exception("s7a theater order failed");
+        theaterView.Bind(session);
+
+        // Stage 07 (S7-B) smoke: 1936-1949 multi-year coupled grand campaign, dynamic milestones & 1950+ sandbox
+        Restart(0);
+        session.StepTo(90);
+        var enterRc = session.EnterGrandCampaignMode(eastAsiaMap, "smoke");
+        if (enterRc.Status != ReceiptStatus.Accepted || session.GrandCampaign is not { Active: true })
+            throw new Exception("s7b enter grand campaign failed");
+        var advRc = session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false, "smoke");
+        if (advRc.Status != ReceiptStatus.Accepted || !session.GrandCampaign!.Reached1949End || session.GrandCampaign.Chronicle.Length < 6)
+            throw new Exception("s7b advance to 1949 failed");
+        grandView.Bind(session);
+
+        // Stage 07 (S7-C) smoke: interactive multi-year AI proposal & crisis decision resolution
+        Restart(0);
+        session.StepTo(90);
+        session.EnterGrandCampaignMode(eastAsiaMap, "smoke");
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
+        if (session.GrandCampaign?.PendingDecision is not { Id: "dec_1936_trade" })
+            throw new Exception("s7c 1936 AI trade offer did not trigger");
+        var resRc = session.ResolveGrandDecision("export_finished", "smoke");
+        if (resRc.Status != ReceiptStatus.Accepted || session.GrandCampaign.PendingDecision != null)
+            throw new Exception("s7c resolve decision failed");
+        // Advance to 1937 East Asia crisis and choose hardline blockade -> TheaterDirective updates ES blockade!
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
+        if (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia")
+        {
+            // If sub_complete fired first, step once more to reach 1937 crisis
+            session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
+        }
+        if (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia")
+            throw new Exception("s7c 1937 East Asia crisis did not trigger");
+        var blkRc = session.ResolveGrandDecision("hardline_block", "smoke");
+        if (blkRc.Status != ReceiptStatus.Accepted || !(session.TheaterDirective.BlockedZones?.Contains("ES") ?? false))
+            throw new Exception("s7c blockade propagation to TheaterDirective failed");
+        grandView.Bind(session);
+
+        GD.Print("TIDE_S7C_SMOKE_OK");
+        GD.Print("TIDE_S7B_SMOKE_OK");
+        GD.Print("TIDE_S7A_SMOKE_OK");
         GD.Print("TIDE_S6D_SMOKE_OK");
         GD.Print("TIDE_S6C_SMOKE_OK");
         GD.Print("TIDE_S6B_SMOKE_OK");
@@ -2268,6 +2393,47 @@ public partial class Main : Control
         epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
         Refresh();
         await SaveShot("prototype-epilogue.png");
+    }
+
+    private async void CaptureGrandCrisis()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(90);
+        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "capture");
+        session.ResolveGrandDecision("export_finished", "capture");
+        while (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia" && !session.GrandCampaign!.Reached1949End)
+            session.AdvanceGrandCampaignDays(eastAsiaMap, 400, stopOnEvent: true, "capture");
+        drawer = DrawerMode.Grand;
+        grandView.Bind(session);
+        Refresh();
+        await SaveShot("prototype-grand-crisis.png");
+    }
+
+    private async void CaptureGrand()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(90);
+        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false, "capture");
+        drawer = DrawerMode.Grand;
+        grandView.Bind(session);
+        Refresh();
+        await SaveShot("prototype-grand.png");
+    }
+
+    private async void CaptureTheater()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(35);
+        session.Submit(CommandEnvelope.TheaterOrder(session.NextRequestId("capture"), new("IND", "EC", ["ES"])), session.CurrentRevision);
+        drawer = DrawerMode.Theater;
+        theaterView.Bind(session);
+        Refresh();
+        await SaveShot("prototype-theater.png");
     }
 
     private async void CaptureVision()
@@ -2398,6 +2564,7 @@ internal sealed partial class CrestWidget(Color color) : Control
 internal sealed partial class SegmentBarWidget : Control
 {
     private float freeFrac, heldFrac;
+    public SegmentBarWidget() { MouseFilter = MouseFilterEnum.Ignore; }
     public void SetValues(int free, int held, int max)
     {
         float m = MathF.Max(1f, max);
@@ -2415,9 +2582,15 @@ internal sealed partial class SegmentBarWidget : Control
     }
 }
 
-internal sealed partial class TimelineWidget(Rules rules) : Control
+internal sealed partial class TimelineWidget : Control
 {
+    private readonly Rules rules;
     private int day, duration = 90;
+    public TimelineWidget(Rules rules)
+    {
+        this.rules = rules;
+        MouseFilter = MouseFilterEnum.Ignore;
+    }
     public void SetProgress(int currentDay, int total) { day = currentDay; duration = Math.Max(1, total); QueueRedraw(); }
     public override void _Draw()
     {
@@ -2435,9 +2608,15 @@ internal sealed partial class TimelineWidget(Rules rules) : Control
 }
 
 /// <summary>Dual horizontal bar chart comparing Baseline vs Draft on warm archival parchment.</summary>
-internal sealed partial class ForecastBarsView(Font font) : Control
+internal sealed partial class ForecastBarsView : Control
 {
+    private readonly Font font;
     private ForecastComparison? data;
+    public ForecastBarsView(Font font)
+    {
+        this.font = font;
+        MouseFilter = MouseFilterEnum.Ignore;
+    }
     public void SetComparison(ForecastComparison cmp) { data = cmp; QueueRedraw(); }
     public override void _Draw()
     {

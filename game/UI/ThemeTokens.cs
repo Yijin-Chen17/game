@@ -73,20 +73,34 @@ public static class ThemeTokens
         return box;
     }
 
+    public static StyleBoxFlat MakeButtonBox(Color bg, Color border, int radius = 5, int borderWidth = 1,
+        bool shadow = false, int shadowSize = 6, Vector2? shadowOffset = null)
+    {
+        var box = shadow
+            ? MakePanel(bg, border, radius, borderWidth, shadowSize, shadowOffset)
+            : MakeFlat(bg, border, radius, borderWidth);
+        box.SetContentMargin(Side.Left, 4);
+        box.SetContentMargin(Side.Right, 4);
+        box.SetContentMargin(Side.Top, 0);
+        box.SetContentMargin(Side.Bottom, 0);
+        return box;
+    }
+
     public static void StyleButton(Button b, bool active = false, bool primary = false, bool onPaper = false, bool danger = false)
     {
         if (onPaper)
         {
             var normal = active
-                ? MakeFlat(PaperInk, PaperInk, 4, 1)
-                : MakeFlat(new Color("eae0c5"), PaperBorder, 4, 1);
+                ? MakeButtonBox(PaperInk, PaperInk, 4, 1)
+                : MakeButtonBox(new Color("eae0c5"), PaperBorder, 4, 1);
             var hover = active
-                ? MakeFlat(new Color("264e4f"), Brass, 4, 1)
-                : MakeFlat(PaperLight, PaperInk, 4, 1);
+                ? MakeButtonBox(new Color("264e4f"), Brass, 4, 1)
+                : MakeButtonBox(PaperLight, PaperInk, 4, 1);
             b.AddThemeStyleboxOverride("normal", normal);
             b.AddThemeStyleboxOverride("hover", hover);
-            b.AddThemeStyleboxOverride("pressed", MakeFlat(Ink, Gold, 4, 1));
-            b.AddThemeStyleboxOverride("disabled", MakeFlat(new Color("e2d8be88"), new Color("a8906244"), 4, 1));
+            b.AddThemeStyleboxOverride("pressed", MakeButtonBox(Ink, Gold, 4, 1));
+            b.AddThemeStyleboxOverride("disabled", MakeButtonBox(new Color("e2d8be88"), new Color("a8906244"), 4, 1));
+            b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, PaperInk, 4, 1));
             b.AddThemeColorOverride("font_color", active ? PaperLight : PaperInk);
             b.AddThemeColorOverride("font_hover_color", active ? GoldBright : PaperInk);
             b.AddThemeColorOverride("font_pressed_color", PaperLight);
@@ -96,10 +110,11 @@ public static class ThemeTokens
 
         if (primary)
         {
-            b.AddThemeStyleboxOverride("normal", MakePanel(Gold, GoldBright, 5, 1, 6, new(0, 2)));
-            b.AddThemeStyleboxOverride("hover", MakePanel(GoldBright, PaperLight, 5, 1, 8, new(0, 2)));
-            b.AddThemeStyleboxOverride("pressed", MakeFlat(Brass, PaperLight, 5, 1));
-            b.AddThemeStyleboxOverride("disabled", MakeFlat(new Color("223a3c"), new Color("47605f"), 5, 1));
+            b.AddThemeStyleboxOverride("normal", MakeButtonBox(Gold, GoldBright, 5, 1, true, 6, new(0, 2)));
+            b.AddThemeStyleboxOverride("hover", MakeButtonBox(GoldBright, PaperLight, 5, 1, true, 8, new(0, 2)));
+            b.AddThemeStyleboxOverride("pressed", MakeButtonBox(Brass, PaperLight, 5, 1));
+            b.AddThemeStyleboxOverride("disabled", MakeButtonBox(new Color("223a3c"), new Color("47605f"), 5, 1));
+            b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, GoldBright, 5, 1));
             b.AddThemeColorOverride("font_color", Ink);
             b.AddThemeColorOverride("font_hover_color", Ink);
             b.AddThemeColorOverride("font_pressed_color", Ink);
@@ -109,10 +124,11 @@ public static class ThemeTokens
 
         if (danger)
         {
-            b.AddThemeStyleboxOverride("normal", MakeFlat(new Color("46231e"), new Color("a8533f"), 4, 1));
-            b.AddThemeStyleboxOverride("hover", MakeFlat(new Color("612e26"), Alert, 4, 1));
-            b.AddThemeStyleboxOverride("pressed", MakeFlat(new Color("321814"), Alert, 4, 1));
-            b.AddThemeStyleboxOverride("disabled", MakeFlat(new Color("152427"), new Color("304444"), 4, 1));
+            b.AddThemeStyleboxOverride("normal", MakeButtonBox(new Color("46231e"), new Color("a8533f"), 4, 1));
+            b.AddThemeStyleboxOverride("hover", MakeButtonBox(new Color("612e26"), Alert, 4, 1));
+            b.AddThemeStyleboxOverride("pressed", MakeButtonBox(new Color("321814"), Alert, 4, 1));
+            b.AddThemeStyleboxOverride("disabled", MakeButtonBox(new Color("152427"), new Color("304444"), 4, 1));
+            b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, Alert, 4, 1));
             b.AddThemeColorOverride("font_color", new Color("ffd4c7"));
             b.AddThemeColorOverride("font_hover_color", PaperLight);
             b.AddThemeColorOverride("font_pressed_color", PaperLight);
@@ -120,10 +136,11 @@ public static class ThemeTokens
             return;
         }
 
-        b.AddThemeStyleboxOverride("normal", MakeFlat(active ? new Color("e7c381") : InkCard, active ? GoldBright : new Color("4a6e6b")));
-        b.AddThemeStyleboxOverride("hover", MakeFlat(active ? GoldBright : TealHover, Gold));
-        b.AddThemeStyleboxOverride("pressed", MakeFlat(Ink, Gold));
-        b.AddThemeStyleboxOverride("disabled", MakeFlat(new Color("0e2124"), new Color("2a4242")));
+        b.AddThemeStyleboxOverride("normal", MakeButtonBox(active ? new Color("e7c381") : InkCard, active ? GoldBright : new Color("4a6e6b")));
+        b.AddThemeStyleboxOverride("hover", MakeButtonBox(active ? GoldBright : TealHover, Gold));
+        b.AddThemeStyleboxOverride("pressed", MakeButtonBox(Ink, Gold));
+        b.AddThemeStyleboxOverride("disabled", MakeButtonBox(new Color("0e2124"), new Color("2a4242")));
+        b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, Gold, 5, 1));
         b.AddThemeColorOverride("font_color", active ? Ink : Foreground);
         b.AddThemeColorOverride("font_hover_color", active ? Ink : GoldBright);
         b.AddThemeColorOverride("font_pressed_color", Foreground);
@@ -132,9 +149,10 @@ public static class ThemeTokens
 
     public static void StyleGhostTab(Button b, bool active)
     {
-        b.AddThemeStyleboxOverride("normal", MakeFlat(active ? Gold : Colors.Transparent, active ? GoldBright : Colors.Transparent, 6, active ? 1 : 0));
-        b.AddThemeStyleboxOverride("hover", MakeFlat(active ? GoldBright : new Color("ffffff16"), active ? PaperLight : BrassLine, 6, 1));
-        b.AddThemeStyleboxOverride("pressed", MakeFlat(active ? Brass : InkCard, Gold, 6, 1));
+        b.AddThemeStyleboxOverride("normal", MakeButtonBox(active ? Gold : Colors.Transparent, active ? GoldBright : Colors.Transparent, 6, active ? 1 : 0));
+        b.AddThemeStyleboxOverride("hover", MakeButtonBox(active ? GoldBright : new Color("ffffff16"), active ? PaperLight : BrassLine, 6, 1));
+        b.AddThemeStyleboxOverride("pressed", MakeButtonBox(active ? Brass : InkCard, Gold, 6, 1));
+        b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, Gold, 6, 1));
         b.AddThemeColorOverride("font_color", active ? Ink : Foreground);
         b.AddThemeColorOverride("font_hover_color", active ? Ink : GoldBright);
         b.AddThemeColorOverride("font_pressed_color", active ? Ink : Gold);
@@ -201,7 +219,6 @@ public static class ThemeTokens
     {
         var btn = new Button
         {
-            Text = text,
             Position = new(x, y),
             Size = new(w, h),
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
@@ -209,8 +226,10 @@ public static class ThemeTokens
         btn.AddThemeFontOverride("font", font);
         btn.AddThemeFontSizeOverride("font_size", fontSize);
         StyleButton(btn, active, primary, onPaper, danger);
+        btn.Text = text;
         btn.Pressed += onClick;
         parent.AddChild(btn);
+        btn.Size = new(w, h);
         return btn;
     }
 
