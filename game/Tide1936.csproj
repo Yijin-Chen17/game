@@ -1,0 +1,20 @@
+<Project Sdk="Godot.NET.Sdk/4.8.0">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Tide.Client</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../src/Tide.Sim/Tide.Sim.csproj"/>
+    <EmbeddedResource Include="../content/base/first_telegram.json" LogicalName="scenario.json" />
+    <EmbeddedResource Include="../content/mods/relief/manifest.json" LogicalName="mods/relief/manifest.json" />
+    <EmbeddedResource Include="../content/mods/relief/routes.json" LogicalName="mods/relief/routes.json" />
+    <EmbeddedResource Include="../ui09/art/terrain.png" LogicalName="terrain.png" />
+    <EmbeddedResource Include="../ui09/art/train.png" LogicalName="train.png" />
+    <EmbeddedResource Include="../ui09/art/cabinet.png" LogicalName="cabinet.png" />
+    <EmbeddedResource Include="../ui09/art/port.png" LogicalName="port.png" />
+    <EmbeddedResource Include="../content/fonts/NotoSansSC.ttf" LogicalName="NotoSansSC.ttf" />
+    <EmbeddedResource Include="../content/fonts/OFL.txt" LogicalName="OFL.txt" />
+  </ItemGroup>
+</Project>

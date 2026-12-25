@@ -1,0 +1,39 @@
+{
+  "id": "base:first_telegram",
+  "name": "第一封回电",
+  "start": "1936-01-01",
+  "periods": [31, 29, 30],
+  "capacity": 20000,
+  "nodes": [
+    {"id":"S","name":"上海港","x":0.526,"y":0.476,"grain":600,"fuel":9000,"goods":0,"ration":60},
+    {"id":"F","name":"江淮工厂","x":0.402,"y":0.403,"grain":200,"fuel":0,"goods":2000,"ration":20},
+    {"id":"A","name":"内陆农区","x":0.292,"y":0.282,"grain":800,"fuel":0,"goods":0,"ration":40},
+    {"id":"O","name":"海外油港","x":0.598,"y":0.708,"grain":0,"fuel":0,"goods":0,"ration":0}
+  ],
+  "routes": [
+    {"id":"SA","from":"S","to":"A","name":"主干铁路","days":2,"capacity":1060,"sea":false},
+    {"id":"AF","from":"A","to":"F","name":"农区支线","days":1,"capacity":200,"sea":false},
+    {"id":"FS","from":"F","to":"S","name":"工厂支线","days":1,"capacity":500,"sea":false},
+    {"id":"OS","from":"O","to":"S","name":"合同海路","days":0,"capacity":5000,"sea":true}
+  ],
+  "rules": {
+    "power":200, "civilPower":80, "railPower":20, "refining":40, "manufacturing":50, "harvest":140,
+    "roadBudget":3000, "railBudget":2000, "farmDemand":2000, "trainSize":1000,
+    "escortFee":2000, "crisisFee":3000, "crisisThreshold":50, "smallTrust":60,
+    "regularCargo":2000, "escortCargo":5000,
+    "contractDay":30, "sailDay":32, "rescueDay":41, "reserveDay":61, "sowDay":65
+  },
+  "contracts": [
+    {"id":"port","price":2000,"arrival":"1936-02-29"},
+    {"id":"rail","price":2000,"arrival":"1936-04-30"},
+    {"id":"small","price":1000,"arrival":"1936-02-15"}
+  ],
+  "plans":[
+    {"id":"port-escort","name":"油港扩建 · 护航","contract":"port","escort":true},
+    {"id":"port-stay","name":"油港扩建 · 留港","contract":"port","escort":false},
+    {"id":"rail-escort","name":"铁路改造 · 护航","contract":"rail","escort":true},
+    {"id":"rail-stay","name":"铁路改造 · 留港","contract":"rail","escort":false},
+    {"id":"small","name":"快速小单 · 留港","contract":"small","escort":false},
+    {"id":"grain-first","name":"油港护航 · 加运粮食","contract":"port","escort":true,"extraGrain":1000}
+  ]
+}

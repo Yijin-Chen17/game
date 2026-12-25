@@ -1,0 +1,555 @@
+namespace Tide.Sim;
+
+public sealed record CheckpointRecord(
+    int Day,
+    string Label,
+    CampaignSnapshot World,
+    DayPolicy ActivePolicy,
+    long Sequence);
+
+public sealed record SessionSnapshot(
+    long BranchId,
+    long? ParentBranchId,
+    string? ParentSaveId,
+    int? ForkDay,
+    string BranchLabel,
+    Plan InitialPlan,
+    long Sequence,
+    long NextRequestSequence,
+    DayPolicy ActivePolicy,
+    CampaignSnapshot World,
+    CommittedCommand[] CommandLog,
+    CommandReceipt[] Receipts,
+    CheckpointRecord[] Checkpoints,
+    int[]? ResolvedEventDays = null,
+    string[]? ResolvedEventIds = null,
+    DisclosurePlan[]? Disclosures = null,
+    MilitaryDirective? MilitaryDirective = null,
+    GovernanceDirective? GovernanceDirective = null,
+    StrategyDirective? StrategyDirective = null);
+
+/// <summary>
+/// Authoritative session managing revisions, idempotent commands, checkpoints, and worldline branching.
+/// </summary>
+public sealed class CampaignSession
+{
+    public Scenario Scenario { get; }
+    public Plan InitialPlan { get; }
+    public Campaign World { get; }
+    public long BranchId { get; }
+    public long? ParentBranchId { get; }
+    public string? ParentSaveId { get; }
+    public int? ForkDay { get; }
+    public string BranchLabel { get; }
+    public long Sequence { get; private set; }
+    public long NextRequestSequence { get; private set; }
+    public DayPolicy ActivePolicy { get; private set; }
+    public MilitaryDirective MilitaryDirective { get; private set; } = new();
+    public GovernanceDirective GovernanceDirective { get; private set; } = new();
+    public StrategyDirective StrategyDirective { get; private set; } = new();
+    public Revision CurrentRevision => new(BranchId, World.Day, World.Day == 0 ? Phase.Morning : Phase.Summary, Sequence);
+    public IReadOnlyList<CommittedCommand> CommandLog => commandLog;
+    public IReadOnlyList<DayReport> History => history;
+    public IReadOnlyList<CheckpointRecord> Checkpoints => checkpoints.Values.OrderBy(c => c.Day).ToArray();
+    public IReadOnlyList<DisclosurePlan> Disclosures => disclosures;
+    public string[] PackOrder { get; }
+
+    private readonly Dictionary<RequestId, CommandReceipt> receipts = new();
+    private readonly List<CommittedCommand> commandLog = [];
+    private readonly List<DayReport> history = [];
+    private readonly Dictionary<int, CheckpointRecord> checkpoints = new();
+    private readonly HashSet<int> resolvedEventDays = [];
+    private readonly HashSet<string> resolvedEventIds = new(StringComparer.Ordinal);
+    private readonly List<DisclosurePlan> disclosures = [];
+
+    public DiplomacySnapshot EvaluateDiplomacy(int? targetDay = null) =>
+        DiplomacyEngine.EvaluateSession(this, targetDay);
+
+    public MilitarySnapshot EvaluateMilitary(MilitaryDirective? overrideDirective = null) =>
+        MilitaryEngine.EvaluateSession(this, overrideDirective);
+
+    public GovernanceSnapshot EvaluateGovernance(GovernanceDirective? overrideDirective = null) =>
+        IndustrySocietyEngine.EvaluateSession(this, overrideDirective);
+
+    public StrategySnapshot EvaluateStrategy(StrategyDirective? overrideDirective = null) =>
+        HistoryStrategyEngine.EvaluateSession(this, overrideDirective);
+
+    public bool IsEventResolved(int targetDay) => resolvedEventDays.Contains(targetDay);
+    public void MarkEventResolved(int targetDay) => resolvedEventDays.Add(targetDay);
+    public bool IsEventIdResolved(string eventId) => resolvedEventIds.Contains(eventId);
+    public void MarkEventIdResolved(string eventId) => resolvedEventIds.Add(eventId);
+
+    public CampaignSession(Scenario scenario, Plan plan, long branchId = 1, string branchLabel = "主时间线",
+        long? parentBranchId = null, string? parentSaveId = null, int? forkDay = null, string[]? packOrder = null)
+    {
+        Scenario = scenario;
+        InitialPlan = plan;
+        World = new Campaign(scenario, plan);
+        BranchId = branchId;
+        ParentBranchId = parentBranchId;
+        ParentSaveId = parentSaveId;
+        ForkDay = forkDay;
+        BranchLabel = string.IsNullOrWhiteSpace(branchLabel) ? $"分支 #{branchId}" : branchLabel;
+        PackOrder = packOrder is { Length: > 0 } ? [.. packOrder] : [$"{scenario.Id}@{SaveStore.CurrentRulesVersion}"];
+        ActivePolicy = new DayPolicy();
+        RecordCheckpoint("开局晨间");
+    }
+
+    private CampaignSession(Scenario scenario, SessionSnapshot snapshot, string[]? packOrder = null)
+    {
+        Scenario = scenario;
+        InitialPlan = snapshot.InitialPlan;
+        World = Campaign.FromSnapshot(scenario, snapshot.World);
+        BranchId = snapshot.BranchId;
+        ParentBranchId = snapshot.ParentBranchId;
+        ParentSaveId = snapshot.ParentSaveId;
+        ForkDay = snapshot.ForkDay;
+        BranchLabel = snapshot.BranchLabel;
+        PackOrder = packOrder is { Length: > 0 } ? [.. packOrder] : [$"{scenario.Id}@{SaveStore.CurrentRulesVersion}"];
+        Sequence = snapshot.Sequence;
+        NextRequestSequence = snapshot.NextRequestSequence;
+        ActivePolicy = snapshot.ActivePolicy ?? new DayPolicy();
+        MilitaryDirective = snapshot.MilitaryDirective ?? new MilitaryDirective();
+        GovernanceDirective = snapshot.GovernanceDirective ?? new GovernanceDirective();
+        StrategyDirective = snapshot.StrategyDirective ?? new StrategyDirective();
+        commandLog.AddRange(snapshot.CommandLog);
+        foreach (var r in snapshot.Receipts)
+            receipts[r.RequestId] = r;
+        foreach (var cp in snapshot.Checkpoints)
+            checkpoints[cp.Day] = cp;
+        if (snapshot.ResolvedEventDays != null)
+            foreach (var d in snapshot.ResolvedEventDays) resolvedEventDays.Add(d);
+        if (snapshot.ResolvedEventIds != null)
+            foreach (var id in snapshot.ResolvedEventIds) resolvedEventIds.Add(id);
+        if (snapshot.Disclosures != null)
+            disclosures.AddRange(snapshot.Disclosures);
+        if (World.Latest is not null)
+            history.Add(World.Latest);
+    }
+
+    public RequestId NextRequestId(string issuer = "player")
+    {
+        if (string.IsNullOrWhiteSpace(issuer))
+            throw new ArgumentException("签发者不能为空", nameof(issuer));
+        return new(BranchId, issuer, ++NextRequestSequence);
+    }
+
+    public CommandReceipt Submit(CommandEnvelope envelope, Revision expectedRevision)
+    {
+        string hash = envelope.PayloadHash();
+
+        // 1. Idempotency check: same RequestId never executes twice.
+        if (receipts.TryGetValue(envelope.RequestId, out var existing))
+        {
+            if (existing.PayloadHash == hash)
+                return existing with { Status = ReceiptStatus.DuplicateAccepted };
+
+            return new CommandReceipt(
+                envelope.RequestId,
+                ReceiptStatus.Rejected,
+                RejectReason.RequestIdConflict,
+                CurrentRevision,
+                "相同请求编号包含不同指令内容，已拒绝重复使用。",
+                hash,
+                World.Day);
+        }
+
+        // 2. Revision guard: reject commands built against stale state.
+        if (expectedRevision != CurrentRevision)
+        {
+            return new CommandReceipt(
+                envelope.RequestId,
+                ReceiptStatus.Rejected,
+                RejectReason.StaleRevision,
+                CurrentRevision,
+                $"状态版本已变更（期望 {expectedRevision.Day}日#{expectedRevision.Sequence}，当前 {CurrentRevision.Day}日#{CurrentRevision.Sequence}）。",
+                hash,
+                World.Day);
+        }
+
+        if (World.Complete)
+        {
+            return new CommandReceipt(
+                envelope.RequestId,
+                ReceiptStatus.Rejected,
+                RejectReason.CampaignComplete,
+                CurrentRevision,
+                "本期已封账，无法继续下达命令。",
+                hash,
+                World.Day);
+        }
+
+        // 3. Validate and apply atomically.
+        var before = CurrentRevision;
+        var (ok, reason, message) = TryApply(envelope);
+        if (!ok)
+        {
+            return new CommandReceipt(
+                envelope.RequestId,
+                ReceiptStatus.Rejected,
+                reason,
+                CurrentRevision,
+                message,
+                hash,
+                World.Day);
+        }
+
+        Sequence++;
+        var after = CurrentRevision;
+        var receipt = new CommandReceipt(
+            envelope.RequestId,
+            ReceiptStatus.Accepted,
+            RejectReason.None,
+            after,
+            message,
+            hash,
+            World.Day);
+
+        receipts[envelope.RequestId] = receipt;
+        commandLog.Add(new CommittedCommand(World.Day, before, after, envelope, receipt));
+        return receipt;
+    }
+
+    public DayReport Step()
+    {
+        var report = World.Step(ActivePolicy);
+        history.Add(report);
+        MaybeRecordMilestoneCheckpoint();
+        return report;
+    }
+
+    public DayReport? StepTo(int targetDay)
+    {
+        if (targetDay < World.Day || targetDay > Scenario.Duration)
+            throw new ArgumentOutOfRangeException(nameof(targetDay), $"目标日期越界 {targetDay}");
+        DayReport? last = World.Latest;
+        while (World.Day < targetDay && !World.Complete)
+            last = Step();
+        return last;
+    }
+
+    public SessionSnapshot CaptureSessionSnapshot() => new(
+        BranchId,
+        ParentBranchId,
+        ParentSaveId,
+        ForkDay,
+        BranchLabel,
+        InitialPlan,
+        Sequence,
+        NextRequestSequence,
+        ActivePolicy,
+        World.CaptureSnapshot(),
+        commandLog.ToArray(),
+        receipts.Values.OrderBy(r => r.RequestId.Branch).ThenBy(r => r.RequestId.Issuer, StringComparer.Ordinal).ThenBy(r => r.RequestId.Sequence).ToArray(),
+        Checkpoints.ToArray(),
+        resolvedEventDays.Order().ToArray(),
+        resolvedEventIds.Order(StringComparer.Ordinal).ToArray(),
+        disclosures.ToArray(),
+        MilitaryDirective,
+        GovernanceDirective,
+        StrategyDirective);
+
+    public static CampaignSession FromSessionSnapshot(Scenario scenario, SessionSnapshot snapshot, string[]? packOrder = null) =>
+        new(scenario, snapshot, packOrder);
+
+    public CampaignSession CloneIsolated() =>
+        new(Scenario, CaptureSessionSnapshot(), PackOrder);
+
+    public CampaignSession ForkBranch(long newBranchId, string label, int? fromCheckpointDay = null, string? parentSaveId = null)
+    {
+        if (newBranchId == BranchId)
+            throw new ArgumentException("新分支编号必须与当前分支不同", nameof(newBranchId));
+
+        if (fromCheckpointDay is int cpDay)
+        {
+            if (!checkpoints.TryGetValue(cpDay, out var cp))
+                throw new ArgumentException($"不存在第 {cpDay} 日的节点快照", nameof(fromCheckpointDay));
+
+            var trimmedLog = commandLog.Where(c => c.Day < cpDay || (c.Day == cpDay && c.AfterRevision.Sequence <= cp.Sequence)).ToArray();
+            var trimmedReceipts = trimmedLog.Select(c => c.Receipt).ToArray();
+            var trimmedCheckpoints = checkpoints.Values.Where(c => c.Day <= cpDay).OrderBy(c => c.Day).ToArray();
+            var trimmedResolved = resolvedEventDays.Where(d => d <= cpDay).Order().ToArray();
+            var trimmedIds = cpDay == 0 ? Array.Empty<string>() : resolvedEventIds.Order(StringComparer.Ordinal).ToArray();
+            var trimmedDisclosures = disclosures.Where(d => d.Day <= cpDay).ToArray();
+
+            var forkSnap = new SessionSnapshot(
+                newBranchId,
+                BranchId,
+                parentSaveId,
+                cpDay,
+                string.IsNullOrWhiteSpace(label) ? $"分支 #{newBranchId}（自第 {cpDay} 日）" : label,
+                InitialPlan,
+                cp.Sequence,
+                0,
+                cp.ActivePolicy,
+                cp.World,
+                trimmedLog,
+                trimmedReceipts,
+                trimmedCheckpoints,
+                trimmedResolved,
+                trimmedIds,
+                trimmedDisclosures,
+                MilitaryDirective,
+                GovernanceDirective,
+                StrategyDirective);
+            return new CampaignSession(Scenario, forkSnap, PackOrder);
+        }
+
+        var current = CaptureSessionSnapshot() with
+        {
+            BranchId = newBranchId,
+            ParentBranchId = BranchId,
+            ParentSaveId = parentSaveId,
+            ForkDay = World.Day,
+            BranchLabel = string.IsNullOrWhiteSpace(label) ? $"分支 #{newBranchId}（自第 {World.Day} 日）" : label,
+            NextRequestSequence = 0
+        };
+        return new CampaignSession(Scenario, current, PackOrder);
+    }
+
+    public bool CanModify(CommandKind kind)
+    {
+        if (World.Complete) return false;
+        var r = Scenario.Rules;
+        return kind switch
+        {
+            CommandKind.SetTelegram => World.Day < 1,
+            CommandKind.SetVisit => World.Day < 7,
+            CommandKind.SetContract => World.Day < r.ContractDay,
+            CommandKind.SetEscort => World.Day < r.SailDay,
+            CommandKind.SetRescue => World.Day < r.RescueDay,
+            CommandKind.SetSowing => World.Day < r.ReserveDay,
+            _ => true
+        };
+    }
+
+    private void MaybeRecordMilestoneCheckpoint()
+    {
+        var r = Scenario.Rules;
+        int nextDay = World.Day + 1;
+        string? label = nextDay switch
+        {
+            1 => "开局客轮前",
+            7 => "观察团决定前",
+            _ when nextDay == r.ContractDay => "合同签约前",
+            _ when nextDay == r.SailDay => "护航决定前",
+            _ when nextDay == r.RescueDay => "近海救援前",
+            _ when nextDay == r.ReserveDay => "春耕发车前",
+            _ => null
+        };
+        if (label != null)
+            RecordCheckpoint(label);
+    }
+
+    private void RecordCheckpoint(string label)
+    {
+        checkpoints[World.Day] = new CheckpointRecord(
+            World.Day,
+            label,
+            World.CaptureSnapshot(),
+            ActivePolicy,
+            Sequence);
+    }
+
+    private (bool Ok, RejectReason Reason, string Message) TryApply(CommandEnvelope envelope)
+    {
+        var r = Scenario.Rules;
+        var p = envelope.Payload;
+        switch (envelope.Kind)
+        {
+            case CommandKind.SetTelegram:
+                if (World.Day >= 1)
+                    return (false, RejectReason.WindowClosed, "第 1 日客轮已处置，无法改判。");
+                if (p.Interview is not bool interview)
+                    return (false, RejectReason.InvalidParameter, "缺少采访选项。");
+                World.ApplyPlan(World.Plan with { Interview = interview });
+                return (true, RejectReason.None, interview ? "设定：允许客轮进港并接受采访" : "设定：外港接驳旅客");
+
+            case CommandKind.SetVisit:
+                if (World.Day >= 7)
+                    return (false, RejectReason.WindowClosed, "第 7 日外交窗口已过，无法改判。");
+                if (p.Visit is not Visit visit)
+                    return (false, RejectReason.InvalidParameter, "缺少外交方式。");
+                World.ApplyPlan(World.Plan with { Visit = visit });
+                return (true, RejectReason.None, visit switch
+                {
+                    Visit.Observers => "设定：开放观察团",
+                    Visit.Talks => "设定：互不侵犯谈判",
+                    _ => "设定：公开展示实力"
+                });
+
+            case CommandKind.SetContract:
+                if (World.Day >= r.ContractDay)
+                    return (false, RejectReason.WindowClosed, $"第 {r.ContractDay} 日合同已到期，无法改签。");
+                if (string.IsNullOrEmpty(p.ContractId) || !Scenario.Contracts.Any(c => c.Id == p.ContractId))
+                    return (false, RejectReason.InvalidParameter, $"未知合同类型 {p.ContractId}");
+                bool adjustedEscort = World.Plan.Escort && p.ContractId == "small";
+                World.ApplyPlan(World.Plan with { Contract = p.ContractId, Escort = adjustedEscort ? false : World.Plan.Escort });
+                string cname = p.ContractId switch { "port" => "海外油港扩建", "rail" => "国内铁路电气化", _ => "快速小单" };
+                return (true, RejectReason.None, adjustedEscort
+                    ? $"设定合同：{cname}（已自动切换为舰队留港）"
+                    : $"设定合同：{cname}");
+
+            case CommandKind.SetEscort:
+                if (World.Day >= r.SailDay)
+                    return (false, RejectReason.WindowClosed, $"第 {r.SailDay} 日油船已启航，无法改判护航。");
+                if (p.Escort is not bool escort)
+                    return (false, RejectReason.InvalidParameter, "缺少护航选项。");
+                if (escort && World.Plan.Contract == "small")
+                    return (false, RejectReason.InvalidParameter, "快速小单不配备舰队护航。");
+                World.ApplyPlan(World.Plan with { Escort = escort });
+                return (true, RejectReason.None, escort ? "设定：派舰队护航油船" : "设定：舰队留港待命");
+
+            case CommandKind.SetRescue:
+                if (World.Day >= r.RescueDay)
+                    return (false, RejectReason.WindowClosed, $"第 {r.RescueDay} 日救援窗口已过。");
+                if (p.Rescue is not bool rescue)
+                    return (false, RejectReason.InvalidParameter, "缺少救援选项。");
+                World.ApplyPlan(World.Plan with { Rescue = rescue });
+                return (true, RejectReason.None, rescue ? "设定：优先派舰队救援" : "设定：改由民船接力");
+
+            case CommandKind.SetSowing:
+                if (World.Day >= r.ReserveDay)
+                    return (false, RejectReason.WindowClosed, $"第 {r.ReserveDay} 日春耕预留已执行，无法修改预案。");
+                int? reserve = p.Reserve;
+                bool viaFactory = p.ViaFactory ?? World.Plan.ViaFactory;
+                int extraGrain = p.ExtraGrain ?? World.Plan.ExtraGrain;
+                bool allowRelief = p.AllowRelief ?? World.Plan.AllowRelief;
+                if (reserve is < 0 || reserve > r.FarmDemand)
+                    return (false, RejectReason.InvalidParameter, $"春耕预留须在 0 至 {r.FarmDemand} 之间。");
+                if (extraGrain < 0 || extraGrain > Scenario.Capacity)
+                    return (false, RejectReason.InvalidParameter, "加运粮食数量越界。");
+                World.ApplyPlan(World.Plan with { Reserve = reserve, ViaFactory = viaFactory, ExtraGrain = extraGrain, AllowRelief = allowRelief });
+                return (true, RejectReason.None, $"设定春耕：预留 {reserve ?? r.FarmDemand} 份，{(viaFactory ? "经工厂转运" : "直达主干线")}，加运粮 {extraGrain} 份{(allowRelief ? "，启用备用线分流" : "")}");
+
+            case CommandKind.SetDayPolicy:
+                if (p.Power is < 0 or > 1000000)
+                    return (false, RejectReason.InvalidParameter, "供电量超出有效范围。");
+                var closed = p.ClosedRoutes?.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+                if (closed != null && closed.Any(id => !Scenario.Routes.Any(e => e.Id == id)))
+                    return (false, RejectReason.InvalidParameter, "包含不存在的封闭线路。");
+                ActivePolicy = new DayPolicy(p.Power, p.FactoryFirst ?? ActivePolicy.FactoryFirst, closed is { Length: > 0 } ? closed : null);
+                string pText = ActivePolicy.FactoryFirst ? "工厂优先供电" : "电气化铁路优先供电";
+                string cText = ActivePolicy.Closed is { Length: > 0 } ? $"，封闭 {string.Join(",", ActivePolicy.Closed)}" : "";
+                return (true, RejectReason.None, $"更新每日调度策略：{pText}{cText}");
+
+            case CommandKind.AdjustReserve:
+                if (string.IsNullOrEmpty(p.SiteId) || p.ReserveDelta is not int delta || delta == 0)
+                    return (false, RejectReason.InvalidParameter, "需指定有效仓库及非零预留调整量。");
+                try
+                {
+                    int nowHeld = World.AdjustFuelReserve(p.SiteId, delta);
+                    return (true, RejectReason.None, $"{p.SiteId} 燃油预留 {(delta > 0 ? $"+{delta}" : delta.ToString())}（当前预留 {nowHeld}）");
+                }
+                catch (ArgumentException ex)
+                {
+                    return (false, RejectReason.InvalidParameter, ex.Message);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return (false, RejectReason.InsufficientResource, ex.Message);
+                }
+
+            case CommandKind.ScheduleFreight:
+                if (string.IsNullOrWhiteSpace(p.OrderCode) || string.IsNullOrEmpty(p.Origin)
+                    || string.IsNullOrEmpty(p.Target) || p.Cargo is not Cargo item || p.Amount is not int amt)
+                    return (false, RejectReason.InvalidParameter, "运输单参数不完整。");
+                try
+                {
+                    World.ScheduleManualFreight(p.OrderCode, p.Origin, p.Target, item, amt, p.Priority ?? 1, p.Locked ?? false);
+                    return (true, RejectReason.None, $"登记运单 {p.OrderCode}：{p.Origin} → {p.Target} {item} {amt} 份");
+                }
+                catch (ArgumentException ex)
+                {
+                    return (false, RejectReason.InvalidParameter, ex.Message);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return (false, RejectReason.InsufficientResource, ex.Message);
+                }
+
+            case CommandKind.CancelFreight:
+                if (string.IsNullOrWhiteSpace(p.OrderCode))
+                    return (false, RejectReason.InvalidParameter, "缺少待撤回运单编号。");
+                var (canceled, released) = World.CancelManualFreight(p.OrderCode);
+                if (canceled == 0)
+                    return (false, RejectReason.NotFound, $"未找到待发运单 {p.OrderCode}（已发车批次不可撤回）。");
+                return (true, RejectReason.None, released > 0
+                    ? $"已撤回未发运单 {p.OrderCode}（取消 {canceled} 份，释放预留油 {released} 份）"
+                    : $"已撤回未发运单 {p.OrderCode}（取消 {canceled} 份）");
+
+            case CommandKind.DiplomacyNote:
+                int td = p.TrustDelta ?? 0;
+                int cd = p.CrisisDelta ?? 0;
+                if (td is < -25 or > 25 || cd is < -25 or > 25)
+                    return (false, RejectReason.InvalidParameter, "外交修正幅度越界。");
+                var (newTrust, newCrisis) = World.AdjustDiplomacy(td, cd);
+                return (true, RejectReason.None, $"外交通报已发：供应方信任 {newTrust}，东亚危机 {newCrisis}");
+
+            case CommandKind.ScheduleDisclosure:
+                if (p.Disclosure is not { } disc || string.IsNullOrWhiteSpace(disc.Id) || disc.Content == DisclosureContent.None)
+                    return (false, RejectReason.InvalidParameter, "公开计划参数不完整。");
+                if (disc.Day < Math.Max(1, World.Day) || disc.Day > Scenario.Duration)
+                    return (false, RejectReason.WindowClosed, $"公开日期第 {disc.Day} 日已过或超出本季范围。");
+                if (!disc.IsWorld && (disc.Audience == null || disc.Audience.Length == 0))
+                    return (false, RejectReason.InvalidParameter, "定向公开至少需指定一个目标国家。");
+                var validCodes = DiplomacyEngine.Powers.Select(x => x.Code).ToHashSet(StringComparer.Ordinal);
+                if (!disc.IsWorld && disc.Audience!.Any(c => !validCodes.Contains(c)))
+                    return (false, RejectReason.InvalidParameter, "公开受众包含未知国家代码。");
+                if (disclosures.Any(x => x.Id == disc.Id))
+                    return (false, RejectReason.InvalidParameter, $"已存在同编号公开计划 {disc.Id}。");
+                disclosures.Add(disc);
+                string audText = disc.IsWorld ? "全球 7 国" : string.Join("、", disc.Audience!.Select(c => DiplomacyEngine.Profile(c).Name));
+                return (true, RejectReason.None, $"已排入公开计划（第 {disc.Day} 日）：{DiplomacyEngine.ContentLabel(disc.Content)} / {DiplomacyEngine.StanceLabel(disc.Stance)} → {audText}");
+
+            case CommandKind.CancelDisclosure:
+                if (string.IsNullOrWhiteSpace(p.DisclosureId))
+                    return (false, RejectReason.InvalidParameter, "缺少待撤销的公开计划编号。");
+                var existingDisc = disclosures.FirstOrDefault(x => x.Id == p.DisclosureId);
+                if (existingDisc == null)
+                    return (false, RejectReason.NotFound, $"未找到公开计划 {p.DisclosureId}。");
+                if (World.Day >= existingDisc.Day)
+                    return (false, RejectReason.WindowClosed, $"公开计划《{existingDisc.Title}》已于第 {existingDisc.Day} 日执行，无法撤回。");
+                disclosures.Remove(existingDisc);
+                return (true, RejectReason.None, $"已撤回尚未执行的公开计划《{existingDisc.Title}》。");
+
+            case CommandKind.SetMilitaryOrder:
+                if (p.MilitaryDirective is not { } mDir)
+                    return (false, RejectReason.InvalidParameter, "缺少军务战备预案参数。");
+                MilitaryDirective = mDir;
+                string rotTxt = mDir.RotateLandDay7 ? "第7日陆军换防" : "一线持续驻守";
+                string stagTxt = mDir.StaggerSchedule ? "外交错峰排班" : "同步七线硬接";
+                return (true, RejectReason.None, $"军务战备预案已签发：{rotTxt} · {stagTxt}");
+
+            case CommandKind.SetGovernanceOrder:
+                if (p.GovernanceDirective is not { } gDir)
+                    return (false, RejectReason.InvalidParameter, "缺少工业与民生治理预案参数。");
+                var effCity = gDir.EffectiveCity;
+                int setupCost = (effCity.ElectricTransit ? 3500 : 0) + (effCity.JobRetraining ? 1800 : 0)
+                    + (effCity.PaymentDesk ? 400 : 0) + (effCity.PowerSaving ? 2500 : 0);
+                if (setupCost > effCity.Budget)
+                    return (false, RejectReason.InsufficientResource, $"民生工程启动费 {setupCost:N0} 超过预算上限 {effCity.Budget:N0}。");
+                GovernanceDirective = gDir;
+                var sp = IndustrySocietyEngine.ResolveSupplyPreset(gDir.SupplyPresetId);
+                return (true, RejectReason.None, $"工业与民生预案已签发：供应链「{sp.Name}」· 城区预算 {effCity.Budget:N0}");
+
+            case CommandKind.SetStrategyVision:
+                if (p.StrategyDirective is not { } sDir)
+                    return (false, RejectReason.InvalidParameter, "缺少国家战略愿景参数。");
+                if (sDir.Mode == VictoryMode.Fixed && StrategyDirective.Mode == VictoryMode.Fixed
+                    && sDir.VisionTitle != StrategyDirective.VisionTitle)
+                    return (false, RejectReason.WindowClosed, "固定愿景模式下不可中途变更国家目标（请切回动态战役或自由沙盒）。");
+                var preserved = sDir with
+                {
+                    OriginalVisionTitle = string.IsNullOrWhiteSpace(StrategyDirective.OriginalVisionTitle)
+                        ? sDir.VisionTitle : StrategyDirective.OriginalVisionTitle,
+                    RevisionCount = StrategyDirective.RevisionCount + 1
+                };
+                StrategyDirective = preserved;
+                return (true, RejectReason.None, $"国家战略愿景已更新：{HistoryStrategyEngine.ModeLabel(preserved.Mode)} · 「{preserved.VisionTitle}」（原愿景：{preserved.OriginalVisionTitle}）");
+
+            default:
+                return (false, RejectReason.InvalidParameter, $"不支持的指令类型 {envelope.Kind}");
+        }
+    }
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "op": "add",
+    "type": "route",
+    "id": "example.relief:reserve_train",
+    "value": {
+      "from": "base:shanghai",
+      "to": "base:farm",
+      "cargo": "base:fuel",
+      "capacity": 500,
+      "days": 2
+    }
+  }
+]

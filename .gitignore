@@ -1,0 +1,10 @@
+.tools/
+artifacts/
+**/bin/
+**/obj/
+**/.godot/
+**/TestResults/
+*.user
+*.suo
+.vs/
+.DS_Store

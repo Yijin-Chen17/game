@@ -1,0 +1,13 @@
+{
+  "id": "example.relief",
+  "name": "备用燃油专线",
+  "description": "新增上海港至内陆农区的单向燃油备用线（日载 500、在途 2 天），仅在玩家启用备用线分流时投入春耕保供。",
+  "version": "1.0.0",
+  "api": 1,
+  "requires": {
+    "base": "1.0.0"
+  },
+  "content": [
+    "routes.json"
+  ]
+}

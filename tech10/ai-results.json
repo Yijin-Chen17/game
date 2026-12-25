@@ -1,0 +1,60 @@
+{
+  "machine": "Apple M5 Pro",
+  "arch": "arm64",
+  "node": "v24.21.0",
+  "unit": "ms per synthetic meeting, samples are batch means",
+  "N": 200,
+  "K": 6,
+  "rounds": 61,
+  "loops": 20,
+  "rows": [
+    {
+      "degree": 12,
+      "slots": [
+        40000,
+        2400
+      ],
+      "scores": 14400,
+      "scan": {
+        "p50": 0.0723,
+        "p95": 0.0809
+      },
+      "index": {
+        "p50": 0.0321,
+        "p95": 0.0365
+      }
+    },
+    {
+      "degree": 80,
+      "slots": [
+        40000,
+        16000
+      ],
+      "scores": 96000,
+      "scan": {
+        "p50": 0.2503,
+        "p95": 0.2541
+      },
+      "index": {
+        "p50": 0.1799,
+        "p95": 0.1818
+      }
+    },
+    {
+      "degree": 199,
+      "slots": [
+        40000,
+        39800
+      ],
+      "scores": 238800,
+      "scan": {
+        "p50": 0.432,
+        "p95": 0.4387
+      },
+      "index": {
+        "p50": 0.4344,
+        "p95": 0.4405
+      }
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+if [[ ! -x "$DOTNET_ROOT/dotnet" || ! -x "$GODOT" ]]; then
+  echo "请先运行 ./scripts/install-mac.sh" >&2
+  exit 1
+fi
+task="${1:-run}"
+if [[ $# -gt 0 ]]; then shift; fi
+build() {
+  dotnet build Tide1936.sln -m:1 -p:UseSharedCompilation=false --nologo
+}
+case "$task" in
+  build) build ;;
+  run|editor|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision)
+    build
+    case "$task" in
+      run) exec "$GODOT" --path game "$@" ;;
+      editor) exec "$GODOT" --editor --language en --path game ;;
+      smoke) exec "$GODOT" --headless --path game --quit-after 60 -- --smoke ;;
+      capture) exec "$GODOT" --path game --quit-after 180 -- --capture ;;
+      capture-m2) exec "$GODOT" --path game --quit-after 180 -- --capture-m2 ;;
+      capture-m3) exec "$GODOT" --path game --quit-after 180 -- --capture-m3 ;;
+      capture-telegram) exec "$GODOT" --path game --quit-after 180 -- --capture-telegram ;;
+      capture-epilogue) exec "$GODOT" --path game --quit-after 180 -- --capture-epilogue ;;
+      capture-council) exec "$GODOT" --path game --quit-after 180 -- --capture-council ;;
+      capture-inbox) exec "$GODOT" --path game --quit-after 180 -- --capture-inbox ;;
+      capture-cabinet) exec "$GODOT" --path game --quit-after 180 -- --capture-cabinet ;;
+      capture-saves) exec "$GODOT" --path game --quit-after 180 -- --capture-saves ;;
+      capture-mods) exec "$GODOT" --path game --quit-after 180 -- --capture-mods ;;
+      capture-diplomacy) exec "$GODOT" --path game --quit-after 180 -- --capture-diplomacy ;;
+      capture-military) exec "$GODOT" --path game --quit-after 180 -- --capture-military ;;
+      capture-governance) exec "$GODOT" --path game --quit-after 180 -- --capture-governance ;;
+      capture-vision) exec "$GODOT" --path game --quit-after 180 -- --capture-vision ;;
+    esac ;;
+  sim)
+    dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
+    exec dotnet run --project src/Tide.Headless --no-build -- "$@" ;;
+  packcheck)
+    dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
+    exec dotnet run --project src/Tide.Headless --no-build -- packcheck "$@" ;;
+  test)
+    build
+    dotnet test tests/Tide.Tests --no-build -m:1 --logger "console;verbosity=minimal"
+    dotnet run --project src/Tide.Headless --no-build -- --out artifacts/ledger
+    "$GODOT" --headless --path game --quit-after 60 -- --smoke | tee artifacts/smoke.log
+    grep -q '^TIDE_S6D_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_S6C_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_S6B_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_S6A_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_M5_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_M4_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_M3_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_M2_SMOKE_OK' artifacts/smoke.log
+    grep -q '^TIDE_SMOKE_OK' artifacts/smoke.log
+    grep '^SMOKE ' artifacts/smoke.log | diff -u tests/smoke.expected -
+    ;;
+  export)
+    [[ -f .tools/templates/macos.zip ]] || ./scripts/install-mac.sh --templates
+    build
+    mkdir -p artifacts/mac artifacts/windows
+    "$GODOT" --headless --language en --path game --import
+    "$GODOT" --headless --language en --path game --export-release macOS "$ROOT/artifacts/mac/Tide1936.app"
+    "$GODOT" --headless --language en --path game --export-release Windows "$ROOT/artifacts/windows/Tide1936.exe"
+    # Restore the ordinary development graph after the platform-specific publishes.
+    dotnet restore Tide1936.sln -m:1
+    ;;
+  *) echo "用法: ./scripts/tide [build|run|editor|sim|packcheck|test|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-cabinet|capture-saves|capture-mods|export]" >&2; exit 2 ;;
+esac

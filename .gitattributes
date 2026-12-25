@@ -1,0 +1,6 @@
+*.sh text eol=lf
+scripts/tide text eol=lf
+*.command text eol=lf
+*.expected text eol=lf
+*.ttf binary
+*.png binary

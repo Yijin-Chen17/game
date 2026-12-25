@@ -1,0 +1,6 @@
+SMOKE port-escort 90 1000 0 2000
+SMOKE port-stay 90 0 0 2000
+SMOKE rail-escort 90 0 2000 2000
+SMOKE rail-stay 90 0 0 2000
+SMOKE small 90 0 0 2000
+SMOKE grain-first 90 1000 0 1000

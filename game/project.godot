@@ -1,0 +1,24 @@
+; Tide 1936 · M0 / M1
+config_version=5
+
+[application]
+config/name="潮汐 1936"
+run/main_scene="res://Main.tscn"
+config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
+boot_splash/bg_color=Color(0.05,0.14,0.15,1)
+
+[display]
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+window/dpi/allow_hidpi=true
+
+[dotnet]
+project/assembly_name="Tide1936"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.04,0.13,0.14,1)

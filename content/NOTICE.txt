@@ -1,0 +1,11 @@
+潮汐 1936    《第一封回电》    M0 / M1 本地原型
+
+启动后按空格运行或暂停，句号前进一天，1 至 5 切换速度。左下角切换方案会重新开局。
+地图为设计示意，数据为游戏测试单位。此版本只执行预置计划，不含手动存档。
+
+Godot Engine 4.8 .NET  https://godotengine.org/
+See Godot-LICENSE.txt and Godot-COPYRIGHT.txt.
+.NET runtime 10.0.16  https://dotnet.microsoft.com/
+See dotnet-LICENSE.txt and dotnet-THIRD-PARTY-NOTICES.txt.
+Noto Sans SC  https://github.com/google/fonts/tree/main/ofl/notosanssc
+See NotoSansSC-OFL.txt.
