@@ -192,43 +192,48 @@ public static class GrandCampaignEngine
             }
 
             // 2. Coupled Daily Resource Flows (East Asia 15-Zone + Diplomacy + Military + Industry)
-            int coalitionPenaltyPct = coalIdx >= (int)CoalitionStage.TradeRestrictions ? 45
-                : coalIdx >= (int)CoalitionStage.CommonNote ? 15 : 0;
+            int coalitionPenaltyPct = coalIdx >= (int)CoalitionStage.TradeRestrictions ? 42
+                : coalIdx >= (int)CoalitionStage.CommonNote ? 16 : 0;
 
             int baseSeaImport = ssBlocked ? 0
                 : esBlocked ? 62   // Detour via South China Sea -> Pearl River Delta -> inland rail!
-                : 110;             // Direct Borneo -> East China Sea -> Shanghai tanker flow
+                : 96;              // Direct Borneo -> East China Sea -> Shanghai tanker flow
             int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100;
 
-            // Domestic refining + Northwest energy expansion grows slowly over the years
-            int yearBonus = Math.Clamp((date.Year - 1936) * 8, 0, 80);
-            int domesticFuel = 52 + yearBonus + (subDone ? 18 : 0);
+            // Domestic refining + Northwest/Daqing energy expansion vs progressive multi-year industrial/civil demand
+            int yearsElapsed = Math.Max(0, date.Year - 1936);
+            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0);
 
-            int baseFuelDemand = electricRail ? 96 : 122;
+            int yearDemandGrowth = Math.Min(91, yearsElapsed * (electricRail ? 5 : 7));
+            int baseFuelDemand = (electricRail ? 98 : 118) + yearDemandGrowth;
             int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked ? 1 : 0;
-            int milFuel = milMobilized == 1 ? 36 : 14;
-            int milGoods = milMobilized == 1 ? 12 : 4;
+            int milFuel = milMobilized == 1 ? 30 : 14;
+            int milGoods = milMobilized == 1 ? 14 : 4;
 
             int fuelDelta = domesticFuel + seaFuelImport - baseFuelDemand - milFuel;
             fuel = Math.Clamp(fuel + fuelDelta, 0, 80000);
             bool fuelShort = fuel == 0 && fuelDelta < 0;
             if (fuelShort) shortageDays++;
 
-            int domControlOut = subDone ? 8 : (domesticProject ? 4 : 2);
+            // Completing domestic substitution (7/d) sustains even 1942+ mobilized defense demand (4+2+1=7/d)
+            int domControlOut = subDone ? 7 : (domesticProject ? 4 : 2);
             int tradeControlIn = barterProject && coalIdx < (int)CoalitionStage.TradeRestrictions && !ssBlocked ? 2 : 0;
-            int controlDemand = 4 + (milMobilized == 1 ? 2 : 0);
+            int controlDemand = 4 + (milMobilized == 1 ? 2 : 0) + (date.Year >= 1942 ? 1 : 0);
             int controlDelta = domControlOut + tradeControlIn - controlDemand;
             control = Math.Clamp(control + controlDelta, 0, 2000);
 
-            int goodsOut = (control > 0 ? 52 : 34) + yearBonus / 2;
+            int goodsOut = (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3);
             int goodsExport = Math.Min(goodsOut / 2, dip.TradePartnersCount * 5);
-            int goodsDelta = goodsOut - goodsExport - milGoods - 14;
+            int goodsDelta = goodsOut - goodsExport - milGoods - 16;
             goods = Math.Clamp(goods + goodsDelta, 0, 50000);
 
             grain = Math.Clamp(grain + 22 - 18, 0, 30000);
 
-            int taxRev = 140 + goodsExport * 4 + (emp - 50) * 2;
-            int govSpend = 115 + (gov.Directive.EffectiveCity.PurchaseAid ? 22 : 0) + milMobilized * 28;
+            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0);
+            int modernUpkeep = Math.Min(65, yearsElapsed * 5);
+            int welfareSpend = (gov.Directive.EffectiveCity.PurchaseAid ? 34 : 0)
+                + (gov.Directive.EffectiveCity.JobRetraining ? 14 : 0);
+            int govSpend = 112 + modernUpkeep + welfareSpend + milMobilized * 34;
             int treasuryDelta = taxRev - govSpend;
             treasury = Math.Clamp(treasury + treasuryDelta, 0, 999999);
 
@@ -249,7 +254,11 @@ public static class GrandCampaignEngine
                     if (coverage < targetCov) coverage = Math.Min(targetCov, coverage + 1);
                     if (emp < 94 && gov.Directive.EffectiveCity.JobRetraining) emp = Math.Min(94, emp + 1);
                     if (readiness < 100 && goods > 500) readiness = Math.Min(100, readiness + 2);
-                    sat = Math.Min(9800, sat + (coverage >= 95 ? 8 : 3));
+
+                    int baseEqSat = coverage >= 95 ? 9550 : coverage >= 84 ? 8550 : 7200;
+                    int eqSat = Math.Clamp(baseEqSat - Math.Max(0, crisis - 20) * 18 - coalIdx * 130, 2800, 9750);
+                    if (sat < eqSat) sat = Math.Min(eqSat, sat + 10);
+                    else if (sat > eqSat) sat = Math.Max(eqSat, sat - 8);
                 }
 
                 // Coalition drift based on player's active stance, trust, and military deterrence
@@ -267,7 +276,7 @@ public static class GrandCampaignEngine
 
             // 4. Condition-Gated Dynamic Historical Milestones (1936–1949, never hardcoded outcomes!)
             EvaluateDynamicMilestones(date, day, coalIdx, esBlocked, subDone, pledgeStance, mil.TenDayWargame.HeldCount,
-                dip.TradePartnersCount, ref worldOrder, AddEvent);
+                dip.TradePartnersCount, triggered, customOrder, ref worldOrder, AddEvent);
 
             // 5. Stage 07 (S7-C) Interactive Multi-Year Crises & Autonomous 7-Nation AI Proposals
             bool newPromptArrived = false;
@@ -400,28 +409,28 @@ public static class GrandCampaignEngine
 
     private static void EvaluateDynamicMilestones(
         DateOnly date, int day, int coalIdx, bool esBlocked, bool subDone, bool pledge,
-        int theatersHeld, int tradePartners, ref string worldOrder,
+        int theatersHeld, int tradePartners, HashSet<string> triggered, string? customOrder, ref string worldOrder,
         Action<string, string, string, string, string, bool> add)
     {
-        if (date >= new DateOnly(1937, 7, 7))
+        if (date >= new DateOnly(1937, 7, 7) && !triggered.Contains("hist_1937"))
         {
             if (coalIdx <= (int)CoalitionStage.JointProposal && !esBlocked)
             {
-                worldOrder = "东亚威慑和平期";
+                if (string.IsNullOrWhiteSpace(customOrder)) worldOrder = "东亚威慑和平期";
                 add("hist_1937", "1937 东亚改道", "《原卢沟桥节点消解：东亚转入经贸与技术对话》",
                     "现代国防体系与克制公开策略改变了周边战略评估，旧战局未在华北爆发。",
                     "华北与东北工业走廊保持完整，东亚提前避开全面陆战。", false);
             }
             else
             {
-                worldOrder = "东海紧张对峙期";
+                if (string.IsNullOrWhiteSpace(customOrder)) worldOrder = "东海紧张对峙期";
                 add("hist_1937", "1937 东海危机", "《东亚海空对峙升级，周边列强试探海上封锁》",
                     "高强度军事暴露或东海封锁引发多国联动施压。",
                     $"我军三战区推演守住 {theatersHeld}/3，南洋油运改经华南珠三角陆海联运。", true);
             }
         }
 
-        if (date >= new DateOnly(1938, 9, 30))
+        if (date >= new DateOnly(1938, 9, 30) && !triggered.Contains("hist_1938"))
         {
             if (pledge && tradePartners >= 3)
             {
@@ -437,25 +446,25 @@ public static class GrandCampaignEngine
             }
         }
 
-        if (date >= new DateOnly(1939, 9, 1))
+        if (date >= new DateOnly(1939, 9, 1) && !triggered.Contains("hist_1939"))
         {
             if (coalIdx >= (int)CoalitionStage.TradeRestrictions)
             {
-                worldOrder = "多极阵营封锁期";
+                if (string.IsNullOrWhiteSpace(customOrder)) worldOrder = "多极阵营封锁期";
                 add("hist_1939", "1939 国际重组", "《欧亚摩擦叠加，多国工业贸易进入集团化壁垒》",
                     "多国联合限制叠加欧洲紧张局势，全球自由贸易体系分裂。",
                     subDone ? "国产替代产线已提前达产，中国核心工业未受致命冲击。" : "进口控制件承压，急需加快国内替代产线建设。", true);
             }
             else
             {
-                worldOrder = "现代工业扩散期";
+                if (string.IsNullOrWhiteSpace(customOrder)) worldOrder = "现代工业扩散期";
                 add("hist_1939", "1939 工业辐射", "《现代铁路与电网标准开始向周边国家输出》",
                     $"已有 {tradePartners} 国与中国建立工业商贸合作，和平发展路线显现红利。",
                     "财政税收与工业产能稳步爬坡，世界工业化进程提前数十年。", false);
             }
         }
 
-        if (date >= new DateOnly(1941, 12, 7))
+        if (date >= new DateOnly(1941, 12, 7) && !triggered.Contains("hist_1941"))
         {
             if (!esBlocked && coalIdx <= (int)CoalitionStage.CommonNote)
             {
@@ -471,12 +480,13 @@ public static class GrandCampaignEngine
             }
         }
 
-        if (date >= new DateOnly(1945, 9, 2))
+        if (date >= new DateOnly(1945, 9, 2) && !triggered.Contains("hist_1945"))
         {
-            worldOrder = subDone && coalIdx <= (int)CoalitionStage.CommonNote
+            string eraOrder = subDone && coalIdx <= (int)CoalitionStage.CommonNote
                 ? "以现代工业为核心的多边秩序"
                 : "多极竞争与技术扩散时代";
-            add("hist_1945", "1945 秩序重塑", $"《穿越第十年：世界提前迈入「{worldOrder}」》",
+            if (string.IsNullOrWhiteSpace(customOrder)) worldOrder = eraOrder;
+            add("hist_1945", "1945 秩序重塑", $"《穿越第十年：世界提前迈入「{(string.IsNullOrWhiteSpace(customOrder) ? eraOrder : customOrder)}」》",
                 "九年多跨时代技术、能源与外交博弈已彻底改写原时间线格局。",
                 "各国开始围绕现代电网、通信与工业标准展开长期竞合。", false);
         }

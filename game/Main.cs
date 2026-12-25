@@ -44,8 +44,12 @@ public partial class Main : Control
     private TheaterMapView theaterView = null!;
     private GrandCampaignView grandView = null!;
     private ModManagerView modManagerView = null!;
+    private PlaytestGuideView playtestGuideView = null!;
     private Button visionPillBtn = null!;
     private Button theaterPillBtn = null!;
+    private Button grandQuickBtn = null!;
+    private Button guideQuickBtn = null!;
+    private double lastStepMs;
     private EventModal eventModal = null!;
     private EpilogueView epilogueView = null!;
     private SearchOverlay searchOverlay = null!;
@@ -196,6 +200,7 @@ public partial class Main : Control
 
             var args = OS.GetCmdlineUserArgs();
             if (args.Contains("--smoke")) Smoke();
+            else if (args.Contains("--capture-playtest")) CapturePlaytest();
             else if (args.Contains("--capture-grand-crisis")) CaptureGrandCrisis();
             else if (args.Contains("--capture-grand")) CaptureGrand();
             else if (args.Contains("--capture-theater")) CaptureTheater();
@@ -324,6 +329,11 @@ public partial class Main : Control
         epilogueView.SaveEpilogueRequested += QuickSave;
         epilogueView.RestartRequested += () => { Restart(planIndex); MaybeOpenPendingEvent(); };
         AddChild(epilogueView);
+
+        playtestGuideView = new PlaytestGuideView(font, cabinetPortraits);
+        playtestGuideView.NavigateRequested += NavigateFromGuide;
+        playtestGuideView.CloseRequested += () => { playtestGuideView.Visible = false; Refresh(); };
+        AddChild(playtestGuideView);
 
         // Layer 3: Global Breakdown Tooltip Card
         tooltip = new TooltipCard(font);
@@ -533,6 +543,12 @@ public partial class Main : Control
         telegramUnreadDot = new Panel { Position = new(44, 5), Size = new(10, 10), Visible = false, MouseFilter = MouseFilterEnum.Ignore };
         telegramUnreadDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.Alert, ThemeTokens.PaperLight, 5, 1));
         telegramRailBtn.AddChild(telegramUnreadDot);
+
+        // Quick-access pills below the left rail for 14-Year Grand Campaign (Y) & Playtest Guide (F1)
+        grandQuickBtn = ThemeTokens.MakeButton(this, "续局 Y", 14, 662, 72, 36, 12, font, OpenGrandCampaign);
+        grandQuickBtn.TooltipText = "打开 1936–1949 十四年大战略续局与列强危机拍板 (Y)";
+        guideQuickBtn = ThemeTokens.MakeButton(this, "指南 F1", 14, 706, 72, 36, 12, font, TogglePlaytestGuide);
+        guideQuickBtn.TooltipText = "打开玩家试玩导览、快捷键速查与性能平衡体检 (F1)";
     }
 
     private void BuildRightInspector()
@@ -961,15 +977,26 @@ public partial class Main : Control
     {
         var rc = session.ResolveGrandDecision(choiceId);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        grandView.ShowNotice(rc.Message, rc.Status == ReceiptStatus.Rejected);
         Refresh();
     }
 
     private void OnGrandAdvance(int days, bool stopOnEvent)
     {
+        if (stopOnEvent && session.GrandCampaign?.PendingDecision is { } pending)
+        {
+            string msg = $"请先在右侧批复《{pending.Title.Trim('《', '》')}》后再继续推进至下个节点。";
+            SetFeedback(msg, true);
+            grandView.ShowNotice(msg, true);
+            Refresh();
+            return;
+        }
         bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
         int effDays = sandbox && days >= 5200 ? 365 * 3 : days;
         var rc = session.AdvanceGrandCampaignDays(eastAsiaMap, effDays, stopOnEvent);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Rejected)
+            grandView.ShowNotice(rc.Message, true);
         Refresh();
     }
 
@@ -978,6 +1005,7 @@ public partial class Main : Control
         var next = session.StrategyDirective with { Mode = VictoryMode.Sandbox };
         var rc = session.Submit(CommandEnvelope.StrategyVision(session.NextRequestId("grand"), next), session.CurrentRevision);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        grandView.ShowNotice(rc.Message, rc.Status == ReceiptStatus.Rejected);
         Refresh();
     }
 
@@ -1490,7 +1518,10 @@ public partial class Main : Control
         elapsed = 0;
         if (Sim.Complete) return;
         if (MaybeOpenPendingEvent()) return;
+        var swStep = System.Diagnostics.Stopwatch.StartNew();
         session.Step();
+        swStep.Stop();
+        lastStepMs = swStep.Elapsed.TotalMilliseconds;
         SyncDraftFromSession();
         if (drawer == DrawerMode.Dispatch) TriggerForecast();
         if (Sim.Complete && interactiveEvents)
@@ -1530,7 +1561,10 @@ public partial class Main : Control
         if (elapsed < seconds[speed]) return;
         elapsed -= seconds[speed];
         if (MaybeOpenPendingEvent()) return;
+        var swStep = System.Diagnostics.Stopwatch.StartNew();
         session.Step();
+        swStep.Stop();
+        lastStepMs = swStep.Elapsed.TotalMilliseconds;
         if (Sim.Complete)
         {
             playing = false;
@@ -1551,6 +1585,7 @@ public partial class Main : Control
 
         if (key.Keycode == Key.Escape)
         {
+            if (playtestGuideView.Visible) { playtestGuideView.Visible = false; Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (eventModal.Visible) { eventModal.HideModal(); GetViewport().SetInputAsHandled(); return; }
             if (epilogueView.Visible) { epilogueView.Visible = false; GetViewport().SetInputAsHandled(); return; }
             if (searchOverlay.Visible) { searchOverlay.Close(); GetViewport().SetInputAsHandled(); return; }
@@ -1591,6 +1626,7 @@ public partial class Main : Control
             case Key.H: SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision); break;
             case Key.T: SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater); break;
             case Key.Y: OpenGrandCampaign(); break;
+            case Key.F1: TogglePlaytestGuide(); break;
             default: return;
         }
         GetViewport().SetInputAsHandled();
@@ -1726,6 +1762,10 @@ public partial class Main : Control
         int blkCnt = session.TheaterDirective.BlockedZones?.Length ?? 0;
         theaterPillBtn.Text = blkCnt > 0 ? $"东亚15区 · 封锁{blkCnt} (T)" : "东亚十五区战区 (T)";
         ThemeTokens.StyleButton(theaterPillBtn, active: thActive, primary: thActive);
+
+        ThemeTokens.StyleButton(grandQuickBtn, active: drawer == DrawerMode.Grand, primary: Sim.Complete && drawer != DrawerMode.Grand);
+        ThemeTokens.StyleButton(guideQuickBtn, active: playtestGuideView.Visible);
+        if (playtestGuideView.Visible) playtestGuideView.Bind(session, compiledContent, lastStepMs);
 
         // Right inspector (dual-mode: Route Inspector vs Node Inspector)
         inspectorPanel.Visible = inspectorOpen;
@@ -2311,6 +2351,17 @@ public partial class Main : Control
             throw new Exception("s7c blockade propagation to TheaterDirective failed");
         grandView.Bind(session);
 
+        // Stage 08 smoke: Playtest guide overlay, W1/A08 determinism sanity, and multi-route balance audit
+        playtestGuideView.Bind(session, compiledContent, lastStepMs);
+        playtestGuideView.Visible = true;
+        if (!playtestGuideView.Visible) throw new Exception("s8 playtest guide view failed");
+        playtestGuideView.Visible = false;
+        var a08 = BenchmarkEngine.VerifyA08OrderIndependence(baseScenario);
+        if (!a08.Passed) throw new Exception("s8 a08 order independence failed");
+        var bal = BalanceAuditor.RunAudit(baseScenario, eastAsiaMap);
+        if (!bal.Passed) throw new Exception("s8 14-year balance audit failed");
+
+        GD.Print("TIDE_S8_SMOKE_OK");
         GD.Print("TIDE_S7C_SMOKE_OK");
         GD.Print("TIDE_S7B_SMOKE_OK");
         GD.Print("TIDE_S7A_SMOKE_OK");
@@ -2395,6 +2446,50 @@ public partial class Main : Control
         await SaveShot("prototype-epilogue.png");
     }
 
+    private void TogglePlaytestGuide()
+    {
+        playtestGuideView.Visible = !playtestGuideView.Visible;
+        if (playtestGuideView.Visible)
+        {
+            HidePopovers();
+            playtestGuideView.Bind(session, compiledContent, lastStepMs);
+        }
+        Refresh();
+    }
+
+    private void NavigateFromGuide(string target)
+    {
+        switch (target)
+        {
+            case "dispatch": SetDrawer(DrawerMode.Dispatch); break;
+            case "cabinet": SetDrawer(DrawerMode.Cabinet); break;
+            case "inbox": OpenTelegramOrEpilogue(); break;
+            case "diplomacy": SetDrawer(DrawerMode.Diplomacy); break;
+            case "military": SetDrawer(DrawerMode.Military); break;
+            case "governance": SetDrawer(DrawerMode.Governance); break;
+            case "theater": SetDrawer(DrawerMode.Theater); break;
+            case "vision": SetDrawer(DrawerMode.Vision); break;
+            case "grand": OpenGrandCampaign(); break;
+            case "archive": SetDrawer(DrawerMode.Archive); break;
+            case "mods": SetDrawer(DrawerMode.Mods); break;
+        }
+    }
+
+    private async void CapturePlaytest()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(60);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        session.Step();
+        sw.Stop();
+        lastStepMs = sw.Elapsed.TotalMilliseconds;
+        playtestGuideView.Visible = true;
+        playtestGuideView.Bind(session, compiledContent, lastStepMs);
+        Refresh();
+        await SaveShot("prototype-playtest.png");
+    }
+
     private async void CaptureGrandCrisis()
     {
         interactiveEvents = false;
@@ -2417,7 +2512,12 @@ public partial class Main : Control
         Restart(0);
         session.StepTo(90);
         session.EnterGrandCampaignMode(eastAsiaMap, "capture");
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false, "capture");
+        for (int i = 0; i < 20 && !session.GrandCampaign!.Reached1949End; i++)
+        {
+            session.AdvanceGrandCampaignDays(eastAsiaMap, 1000, stopOnEvent: true, "capture");
+            if (session.GrandCampaign.PendingDecision is { } p)
+                session.ResolveGrandDecision(p.Choices[0].Id, "capture");
+        }
         drawer = DrawerMode.Grand;
         grandView.Bind(session);
         Refresh();

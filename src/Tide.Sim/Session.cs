@@ -218,7 +218,18 @@ public sealed class CampaignSession
             World.Day);
 
         receipts[envelope.RequestId] = receipt;
-        commandLog.Add(new CommittedCommand(World.Day, before, after, envelope, receipt));
+        if (envelope.Kind == CommandKind.StepGrandCampaign && commandLog.Count > 0
+            && commandLog[^1].Envelope.Kind == CommandKind.StepGrandCampaign)
+        {
+            // Coalesce consecutive pure time-advance ticks to keep W3 multi-decade saves compact (< 80 KiB).
+            var prev = commandLog[^1];
+            receipts.Remove(prev.Envelope.RequestId);
+            commandLog[^1] = new CommittedCommand(World.Day, before, after, envelope, receipt);
+        }
+        else
+        {
+            commandLog.Add(new CommittedCommand(World.Day, before, after, envelope, receipt));
+        }
         return receipt;
     }
 
@@ -369,18 +380,25 @@ public sealed class CampaignSession
 
     public CommandReceipt EnterGrandCampaignMode(TheaterTopology map, string issuer = "player")
     {
-        if (GrandCampaign is { Active: true })
-            return Submit(CommandEnvelope.StartGrandCampaign(NextRequestId(issuer)), CurrentRevision);
-        GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
-        return Submit(CommandEnvelope.StartGrandCampaign(NextRequestId(issuer)), CurrentRevision);
+        var prev = GrandCampaign;
+        if (prev is not { Active: true })
+            GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
+        var rc = Submit(CommandEnvelope.StartGrandCampaign(NextRequestId(issuer)), CurrentRevision);
+        if (rc.Status == ReceiptStatus.Rejected)
+            GrandCampaign = prev;
+        return rc;
     }
 
     public CommandReceipt AdvanceGrandCampaignDays(TheaterTopology map, int days, bool stopOnEvent = false, string issuer = "player")
     {
-        if (GrandCampaign is not { Active: true })
+        var prev = GrandCampaign;
+        if (prev is not { Active: true })
             GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
-        GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign, this, map, days, stopOnEvent);
-        return Submit(CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent), CurrentRevision);
+        GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign!, this, map, days, stopOnEvent);
+        var rc = Submit(CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent), CurrentRevision);
+        if (rc.Status == ReceiptStatus.Rejected)
+            GrandCampaign = prev;
+        return rc;
     }
 
     public CommandReceipt ResolveGrandDecision(string choiceId, string issuer = "player") =>

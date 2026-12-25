@@ -12,7 +12,7 @@ build() {
 }
 case "$task" in
   build) build ;;
-  run|editor|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision|capture-theater|capture-grand|capture-grand-crisis)
+  run|editor|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision|capture-theater|capture-grand|capture-grand-crisis|capture-playtest)
     build
     case "$task" in
       run) exec "$GODOT" --path game "$@" ;;
@@ -35,6 +35,7 @@ case "$task" in
       capture-theater) exec "$GODOT" --path game --quit-after 180 -- --capture-theater ;;
       capture-grand) exec "$GODOT" --path game --quit-after 180 -- --capture-grand ;;
       capture-grand-crisis) exec "$GODOT" --path game --quit-after 180 -- --capture-grand-crisis ;;
+      capture-playtest) exec "$GODOT" --path game --quit-after 180 -- --capture-playtest ;;
     esac ;;
   sim)
     dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
@@ -42,11 +43,18 @@ case "$task" in
   packcheck)
     dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
     exec dotnet run --project src/Tide.Headless --no-build -- packcheck "$@" ;;
+  bench)
+    dotnet build src/Tide.Headless -c Release -m:1 -p:UseSharedCompilation=false --nologo
+    exec dotnet run --project src/Tide.Headless -c Release --no-build -- bench "$@" ;;
+  balance)
+    dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
+    exec dotnet run --project src/Tide.Headless --no-build -- balance "$@" ;;
   test)
     build
     dotnet test tests/Tide.Tests --no-build -m:1 --logger "console;verbosity=minimal"
     dotnet run --project src/Tide.Headless --no-build -- --out artifacts/ledger
     "$GODOT" --headless --path game --quit-after 60 -- --smoke | tee artifacts/smoke.log
+    grep -q '^TIDE_S8_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S7C_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S7B_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S7A_SMOKE_OK' artifacts/smoke.log

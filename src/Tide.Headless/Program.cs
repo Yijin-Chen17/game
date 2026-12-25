@@ -7,11 +7,17 @@ Console.OutputEncoding = Encoding.UTF8;
 try
 {
     bool packCheckMode = args.Length > 0 && string.Equals(args[0], "packcheck", StringComparison.OrdinalIgnoreCase);
-    int startIdx = packCheckMode ? 1 : 0;
+    bool benchMode = args.Length > 0 && string.Equals(args[0], "bench", StringComparison.OrdinalIgnoreCase);
+    bool balanceMode = args.Length > 0 && string.Equals(args[0], "balance", StringComparison.OrdinalIgnoreCase);
+    int startIdx = (packCheckMode || benchMode || balanceMode) ? 1 : 0;
 
     string path = Path.Combine(AppContext.BaseDirectory, "content", "base", Scenario.FileName);
+    string theaterPath = Path.Combine(AppContext.BaseDirectory, "content", "scenarios", TheaterTopology.FileName);
     string? planId = null, output = null, ordersPath = null, savePath = null, loadPath = null, comparePath = null, traceTarget = null;
+    string benchCase = "ALL";
     int? days = null, forecastDays = null;
+    int benchSeed = 1936, benchRuns = 5;
+    double benchScale = 1.0;
     bool allowRelief = false, jsonOutput = false;
     var modDirs = new List<string>();
 
@@ -29,6 +35,10 @@ try
             case "--load": loadPath = Value(); break;
             case "--compare": comparePath = Value(); break;
             case "--forecast": forecastDays = int.Parse(Value()); break;
+            case "--case": benchCase = Value().ToUpperInvariant(); break;
+            case "--seed": benchSeed = int.Parse(Value()); break;
+            case "--runs": benchRuns = int.Parse(Value()); break;
+            case "--scale": benchScale = double.Parse(Value(), System.Globalization.CultureInfo.InvariantCulture); break;
             case "--mods":
                 foreach (var entry in Value().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     modDirs.Add(entry);
@@ -39,12 +49,72 @@ try
             case "--help":
                 Console.WriteLine("Tide.Headless [--content FILE] [--mods DIR1,DIR2] [--allow-relief] [--plan ID] [--days N] [--out DIR] [--orders FILE] [--load SAVE] [--save SAVE] [--compare JSONL] [--forecast DAYS]");
                 Console.WriteLine("Tide.Headless packcheck [--content FILE] --mods DIR1,DIR2 [--trace TARGET_ID] [--json]");
+                Console.WriteLine("Tide.Headless bench [--case P0|W1|W2|W3|ALL] [--seed 1936] [--runs 5] [--scale 1.0] [--out FILE]");
+                Console.WriteLine("Tide.Headless balance [--out FILE]");
                 return 0;
             default: throw new ArgumentException($"未知参数 {args[i]}");
         }
     }
 
     var baseScenario = Scenario.Load(File.ReadAllText(path));
+
+    if (benchMode)
+    {
+        var map = TheaterTopology.Load(File.ReadAllText(theaterPath));
+        string md;
+        bool passed;
+        switch (benchCase)
+        {
+            case "P0":
+                var p0 = BenchmarkEngine.RunP0(baseScenario, benchRuns);
+                passed = p0.PassedDayBudget && p0.PassedForecastBudget;
+                md = $"P0 Day p95={p0.DayStep.P95Ms:F3}ms (budget {BenchmarkEngine.P0DayBudgetP95Ms}ms) | Forecast p95={p0.Forecast90Day.P95Ms:F2}ms | {(passed ? "PASS" : "FAIL")}";
+                break;
+            case "W1":
+                var w1 = BenchmarkEngine.RunW1(benchSeed, 30, benchScale);
+                passed = w1.Passed;
+                md = $"W1 p50={w1.DayStats.P50Ms:F2}ms p95={w1.DayStats.P95Ms:F2}ms max={w1.DayStats.MaxMs:F2}ms ({w1.DayStats.DaysPerSec:F1} d/s) heap={w1.ManagedHeapMiB:F1}MiB | {(passed ? "PASS" : "FAIL")}";
+                break;
+            case "W2":
+                var w2 = BenchmarkEngine.RunW2(benchSeed, 20, benchScale);
+                passed = w2.Passed;
+                md = $"W2 p50={w2.DayStats.P50Ms:F2}ms p95={w2.DayStats.P95Ms:F2}ms max={w2.DayStats.MaxMs:F2}ms rerouted={w2.ReroutedBatchesPerDay}/d heap={w2.ManagedHeapMiB:F1}MiB | {(passed ? "PASS" : "FAIL")}";
+                break;
+            case "W3":
+                var w3 = BenchmarkEngine.RunW3(baseScenario, map, 5);
+                passed = w3.Passed;
+                md = $"W3 {w3.TotalDays}d ({w3.StartDate:yyyy}-{w3.EndDate:yyyy}) p95={w3.DayStats.P95Ms:F4}ms crises={w3.CrisesResolved} dups={w3.DuplicateEvents} saveGrowth={w3.AnnualSaveGrowthKiB:F2}KiB/yr | {(passed ? "PASS" : "FAIL")}";
+                break;
+            default:
+                var report = BenchmarkEngine.RunAll(baseScenario, map, benchSeed, benchRuns, benchScale);
+                passed = report.AllPassed;
+                md = BenchmarkEngine.FormatMarkdown(report);
+                break;
+        }
+        Console.WriteLine(md);
+        if (output != null)
+        {
+            var dir = Path.GetDirectoryName(output);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(output, md, Encoding.UTF8);
+        }
+        return passed ? 0 : 2;
+    }
+
+    if (balanceMode)
+    {
+        var map = TheaterTopology.Load(File.ReadAllText(theaterPath));
+        var report = BalanceAuditor.RunAudit(baseScenario, map);
+        string md = BalanceAuditor.FormatMarkdown(report);
+        Console.WriteLine(md);
+        if (output != null)
+        {
+            var dir = Path.GetDirectoryName(output);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(output, md, Encoding.UTF8);
+        }
+        return report.Passed ? 0 : 2;
+    }
     var compiled = modDirs.Count > 0
         ? PackCompiler.Compile(baseScenario, modDirs)
         : PackCompiler.BaseOnly(baseScenario);

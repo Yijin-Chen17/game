@@ -1,6 +1,6 @@
 # 潮汐 1936 · 《第一封回电》
 
-当前已完成 **M0–M5 原型**、**第 06 阶段正式切片（S6-A/B/C/D）** 与 **第 07 阶段东亚大战略扩展（S7-A/B/C）**。涵盖东亚十五区（12 陆区 + 3 海区）战略拓扑与多跳寻路、西电东送 7 大区域电网、四大港口泊位争用、1936–1949+ 多年度跨系统每日耦合主循环、6 组条件触发历史危机与七国 AI 自主商贸/限贸提案、以及 M0–M5 与 S6 全套原型与 MOD 系统。命令行、Godot 与测试项目共用同一套纯 C# 模拟代码。
+当前已完成 **M0–M5 原型**、**第 06 阶段正式切片（S6-A/B/C/D）**、**第 07 阶段东亚大战略扩展（S7-A/B/C）** 与 **第 08 阶段性能压测、多路线平衡调优与试玩打磨**。涵盖东亚十五区（12 陆区 + 3 海区）战略拓扑与多跳寻路、西电东送 7 大区域电网、四大港口泊位争用、1936–1949+ 多年度跨系统每日耦合主循环、6 组条件触发历史危机与七国 AI 自主商贸/限贸提案、GDD 10 全套 P0/W1/W2/W3/A08 性能与确定性基准、12 条十四年路线平衡审计、以及 F1 玩家试玩导览与体检浮层。命令行、Godot 与测试项目共用同一套纯 C# 模拟代码。
 
 ## 直接试玩
 
@@ -8,6 +8,7 @@
 
 - [Mac 压缩包](artifacts/Tide1936-macOS.zip) 为本地临时签名，未做发行公证。已在 Apple Silicon 上实际启动并跑完六局，未在 Intel Mac 上实测。
 - [Windows x64 压缩包](artifacts/Tide1936-Windows-x64.zip) 需要完整解压，保留 .pck 和 data 目录，运行 Tide1936.exe。已在 macOS 交叉导出，尚未在 Windows 主机上运行。
+- [第 08 阶段玩家试玩导览与运行体检](artifacts/prototype-playtest.png) 展示 F1 一键呼出的智能下一步指引、全工作台快捷键胶囊、实时帧率与 W1/W2/W3 性能红线体检及推荐试玩对照路线。
 - [S7-C 1936–1949 多年度危机与七国 AI 自主提案](artifacts/prototype-grand-crisis.png) 展示 1937 东亚安全照会交互拍板卡片、白虎实时建议、三路战略选择与东海封锁联动。
 - [S7-B 十四年大战略续局与多年国力曲线](artifacts/prototype-grand.png) 展示 1936–1949 跨系统每日真实耦合总账、14 年国力演化折线图、动态世界编年史与 1950+ 无限沙盒入口。
 - [S7-A 东亚十五区战略地图与多跳寻路](artifacts/prototype-theater.png) 展示 12 陆区 + 3 海区 + 27 廊道、东海封锁后南洋油运经华南珠三角自动绕行、7 大区域电网西电东送与四大港口泊位争用。
@@ -37,7 +38,7 @@
 | WASD / 方向键 / 滚轮 / 右键 | 平移地图、围绕光标缩放、打开节点或线路右键快捷菜单 |
 | 点击铁路或海路线 | 直接拾取线路，右侧切换为「线路档案」，可查载量并临时封闭或恢复通行 |
 | Ctrl/Cmd + F 或 `/` 或「检索」 | 快速定位节点、线路、神兽内阁与待发运单（输入时不穿透快捷键） |
-| C / B / E / V / G / N / T / H / Y / L / M | 分别切换「调度」「内阁」「来电」「外交」「军务」「工民」「东亚15区」「档案馆与愿景」「1936–1949大战略」「档案」「扩展」 |
+| C / B / E / V / G / N / T / H / Y / L / M / F1 | 分别切换「调度」「内阁」「来电」「外交」「军务」「工民」「东亚15区」「档案馆与愿景」「1936–1949大战略」「档案」「扩展」「试玩指南与运行体检」 |
 | Esc | 逐级关闭检索、弹窗、工作台或取消当前线路选中 |
 | 到期末 | 执行剩余计划，显示连续保供和春耕是否同时达标 |
 | 重开 | 用当前方案重新开始（未保存的进度不自动覆写手动存档） |
@@ -77,6 +78,9 @@
 ./scripts/tide capture-vision
 ./scripts/tide capture-theater
 ./scripts/tide capture-grand
+./scripts/tide bench --out artifacts/perf-report.md
+./scripts/tide balance --out artifacts/balance-report.md
+./scripts/tide capture-playtest
 ./scripts/tide capture-grand-crisis
 ./scripts/tide export
 ./scripts/package-mac.sh
@@ -101,7 +105,8 @@ test 先编译整个解决方案，再执行 xUnit、六局命令行模拟、God
 | [Persistence.cs](src/Tide.Sim/Persistence.cs) · [ContentPacks.cs](src/Tide.Sim/ContentPacks.cs) | 原子写盘、SHA-256 完整性校验、`.bak` 备份恢复、MOD 内容指纹锁、声明式 JSON 扩展包编译、拓扑排序与字段冲突校验 |
 | [Program.cs](src/Tide.Headless/Program.cs) | 不依赖 Godot 的命令行入口。支持 `packcheck` 子命令及 --content、--mods、--allow-relief、--plan、--days、--out、--orders、--load、--save、--compare、--forecast |
 | [first_telegram.json](content/base/first_telegram.json) · [east_asia_1936.json](content/scenarios/east_asia_1936.json) · [relief MOD](content/mods/relief/manifest.json) | 首季四节点基础剧本、东亚十五区 P1 战略拓扑数据，以及官方示例扩展包 `example.relief` |
-| [tests/Tide.Tests/](tests/Tide.Tests/) · [smoke.expected](tests/smoke.expected) | **89 项 xUnit 测试**（M1–M5 55 + S6 24 + S7 10）与 Godot M1–M5 & S6 & S7 全链路冒烟校验 |
+| [Benchmark.cs](src/Tide.Sim/Benchmark.cs) · [BalanceAudit.cs](src/Tide.Sim/BalanceAudit.cs) | 第 08 阶段性能与平衡套件：GDD 10 P0/W1/W2/W3/A08 压测与确定性校验、12 条 1936–1949/1954 长局平衡审计与报告生成 |
+| [tests/Tide.Tests/](tests/Tide.Tests/) · [smoke.expected](tests/smoke.expected) | **94 项 xUnit 测试**（M1–M5 55 + S6 24 + S7 10 + S8 5）与 Godot M1–M5 & S6 & S7 & S8 全链路冒烟校验 |
 | [测试日志](artifacts/verification.log) · [每日账本示例](artifacts/ledger/port-escort.jsonl) | 当前机器生成的结果，可通过 test 重新生成 |
 
 改基础数据后重新 build。客户端将 JSON、地图、列车插画、中文字体嵌入程序集，命令行把同一份 JSON 复制到输出目录。若只想试参数，复制 JSON，用 --content 指向副本。日账 JSONL 每行一天，记录当地库存、批次、变动来源、当天缺口、累计欠供和民生读数。海外货物卸货才计入国内资产。默认的列车和轮船动画只表示已进入模拟的在途批次。
