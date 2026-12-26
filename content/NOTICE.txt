@@ -1,7 +1,13 @@
-潮汐 1936    《第一封回电》    M0 / M1 本地原型
+潮汐 1936    《第一封回电》
 
-启动后按空格运行或暂停，句号前进一天，1 至 5 切换速度。左下角切换方案会重新开局。
-地图为设计示意，数据为游戏测试单位。此版本只执行预置计划，不含手动存档。
+主菜单可直接浏览世界。新战局中点「处理来电」，按 F1 查看行动指南。
+按空格运行或暂停，句号前进一天。Tab 切换世界地图与长三角调度图。
+左侧「世界」恢复全景。Esc 打开暂停菜单，可在存档管理中保存。
+
+世界底图使用 Natural Earth 公共领域数据，按剧本合并成战略区。
+区域归属、通行关系与数值均为游戏设定，不代表真实历史边界。
+Made with Natural Earth. https://www.naturalearthdata.com/
+Admin 0 Countries 1:110m, Shaded Relief 1:50m (SR_50M).
 
 Godot Engine 4.8 .NET  https://godotengine.org/
 See Godot-LICENSE.txt and Godot-COPYRIGHT.txt.

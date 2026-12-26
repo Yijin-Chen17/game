@@ -12,7 +12,7 @@ build() {
 }
 case "$task" in
   build) build ;;
-  run|editor|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision|capture-theater|capture-grand|capture-grand-crisis|capture-playtest)
+  run|editor|smoke|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision|capture-theater|capture-grand|capture-grand-crisis|capture-playtest|capture-opening|capture-mainmenu|capture-worldmap|capture-tutorial)
     build
     case "$task" in
       run) exec "$GODOT" --path game "$@" ;;
@@ -36,6 +36,10 @@ case "$task" in
       capture-grand) exec "$GODOT" --path game --quit-after 180 -- --capture-grand ;;
       capture-grand-crisis) exec "$GODOT" --path game --quit-after 180 -- --capture-grand-crisis ;;
       capture-playtest) exec "$GODOT" --path game --quit-after 180 -- --capture-playtest ;;
+      capture-opening) exec "$GODOT" --path game --quit-after 180 -- --capture-opening ;;
+      capture-mainmenu) exec "$GODOT" --path game --quit-after 180 -- --capture-mainmenu ;;
+      capture-worldmap) exec "$GODOT" --path game --quit-after 180 -- --capture-worldmap ;;
+      capture-tutorial) exec "$GODOT" --path game --quit-after 180 -- --capture-tutorial ;;
     esac ;;
   sim)
     dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
@@ -54,6 +58,7 @@ case "$task" in
     dotnet test tests/Tide.Tests --no-build -m:1 --logger "console;verbosity=minimal"
     dotnet run --project src/Tide.Headless --no-build -- --out artifacts/ledger
     "$GODOT" --headless --path game --quit-after 60 -- --smoke | tee artifacts/smoke.log
+    grep -q '^TIDE_WORLD_MENU_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S8_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S7C_SMOKE_OK' artifacts/smoke.log
     grep -q '^TIDE_S7B_SMOKE_OK' artifacts/smoke.log

@@ -5,7 +5,9 @@ public sealed record CheckpointRecord(
     string Label,
     CampaignSnapshot World,
     DayPolicy ActivePolicy,
-    long Sequence);
+    long Sequence,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    WorldMapState? WorldMap = null);
 
 public sealed record SessionSnapshot(
     long BranchId,
@@ -28,7 +30,8 @@ public sealed record SessionSnapshot(
     GovernanceDirective? GovernanceDirective = null,
     StrategyDirective? StrategyDirective = null,
     TheaterDirective? TheaterDirective = null,
-    GrandCampaignState? GrandCampaign = null);
+    GrandCampaignState? GrandCampaign = null,
+    WorldMapState? WorldMap = null);
 
 /// <summary>
 /// Authoritative session managing revisions, idempotent commands, checkpoints, and worldline branching.
@@ -51,6 +54,8 @@ public sealed class CampaignSession
     public StrategyDirective StrategyDirective { get; private set; } = new();
     public TheaterDirective TheaterDirective { get; private set; } = new();
     public GrandCampaignState? GrandCampaign { get; private set; }
+    public WorldMapState? WorldMap { get; private set; }
+    public WorldDayAdvanceResult? LastWorldDayResult { get; private set; }
     public Revision CurrentRevision => new(BranchId, World.Day, World.Day == 0 ? Phase.Morning : Phase.Summary, Sequence);
     public IReadOnlyList<CommittedCommand> CommandLog => commandLog;
     public IReadOnlyList<DayReport> History => history;
@@ -58,6 +63,7 @@ public sealed class CampaignSession
     public IReadOnlyList<DisclosurePlan> Disclosures => disclosures;
     public string[] PackOrder { get; }
 
+    private WorldAtlas? attachedAtlas;
     private readonly Dictionary<RequestId, CommandReceipt> receipts = new();
     private readonly List<CommittedCommand> commandLog = [];
     private readonly List<DayReport> history = [];
@@ -121,6 +127,12 @@ public sealed class CampaignSession
         StrategyDirective = snapshot.StrategyDirective ?? new StrategyDirective();
         TheaterDirective = snapshot.TheaterDirective ?? new TheaterDirective();
         GrandCampaign = snapshot.GrandCampaign;
+        WorldMap = snapshot.WorldMap;
+        if (WorldMap != null)
+        {
+            attachedAtlas = WorldAtlas.Default;
+            WorldMap = WorldMap with { CurrentDay = StrategicDay };
+        }
         commandLog.AddRange(snapshot.CommandLog);
         foreach (var r in snapshot.Receipts)
             receipts[r.RequestId] = r;
@@ -178,8 +190,9 @@ public sealed class CampaignSession
 
         // Allow Grand Campaign commands even after Day 90 P0 completion!
         if (World.Complete && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
-            or CommandKind.ResolveGrandDecision or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder
-            or CommandKind.SetMilitaryOrder or CommandKind.SetGovernanceOrder))
+            or CommandKind.ResolveGrandDecision or CommandKind.WorldMapAction or CommandKind.SetStrategyVision
+            or CommandKind.SetTheaterOrder or CommandKind.SetMilitaryOrder or CommandKind.SetGovernanceOrder
+            or CommandKind.StartNationalProject or CommandKind.DeployFormation))
         {
             return new CommandReceipt(
                 envelope.RequestId,
@@ -235,7 +248,15 @@ public sealed class CampaignSession
 
     public DayReport Step()
     {
-        var report = World.Step(ActivePolicy);
+        // Opening the grand desk previews today's position. A first-season step invalidates that preview.
+        if (GrandCampaign is { Active: true } preview && preview.Day == World.Day) GrandCampaign = null;
+        LastWorldDayResult = null;
+        var report = World.Step(ActivePolicy, () =>
+        {
+            if (WorldMap == null || GrandCampaign is { Active: true }) return;
+            LastWorldDayResult = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, WorldMap, World.SupplyOperation);
+            WorldMap = LastWorldDayResult.State;
+        });
         history.Add(report);
         MaybeRecordMilestoneCheckpoint();
         return report;
@@ -272,7 +293,8 @@ public sealed class CampaignSession
         GovernanceDirective,
         StrategyDirective,
         TheaterDirective,
-        GrandCampaign);
+        GrandCampaign,
+        WorldMap);
 
     public static CampaignSession FromSessionSnapshot(Scenario scenario, SessionSnapshot snapshot, string[]? packOrder = null) =>
         new(scenario, snapshot, packOrder);
@@ -318,8 +340,11 @@ public sealed class CampaignSession
                 GovernanceDirective,
                 StrategyDirective,
                 TheaterDirective,
-                null);
-            return new CampaignSession(Scenario, forkSnap, PackOrder);
+                null,
+                cp.WorldMap);
+            var forked = new CampaignSession(Scenario, forkSnap, PackOrder);
+            if (attachedAtlas != null) forked.AttachWorldAtlas(attachedAtlas);
+            return forked;
         }
 
         var current = CaptureSessionSnapshot() with
@@ -331,7 +356,9 @@ public sealed class CampaignSession
             BranchLabel = string.IsNullOrWhiteSpace(label) ? $"分支 #{newBranchId}（自第 {World.Day} 日）" : label,
             NextRequestSequence = 0
         };
-        return new CampaignSession(Scenario, current, PackOrder);
+        var currentFork = new CampaignSession(Scenario, current, PackOrder);
+        if (attachedAtlas != null) currentFork.AttachWorldAtlas(attachedAtlas);
+        return currentFork;
     }
 
     public bool CanModify(CommandKind kind)
@@ -375,7 +402,8 @@ public sealed class CampaignSession
             label,
             World.CaptureSnapshot(),
             ActivePolicy,
-            Sequence);
+            Sequence,
+            WorldMap);
     }
 
     public CommandReceipt EnterGrandCampaignMode(TheaterTopology map, string issuer = "player")
@@ -392,17 +420,79 @@ public sealed class CampaignSession
     public CommandReceipt AdvanceGrandCampaignDays(TheaterTopology map, int days, bool stopOnEvent = false, string issuer = "player")
     {
         var prev = GrandCampaign;
+        var prevWorldMap = WorldMap;
+        var prevLastWorld = LastWorldDayResult;
         if (prev is not { Active: true })
             GrandCampaign = GrandCampaignEngine.InitializeFromSession(this, map);
-        GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign!, this, map, days, stopOnEvent);
+
+        var battles = new List<WorldBattleReport>();
+        var reactions = new List<WorldReactionEvent>();
+        var logs = new List<WorldOperationLog>();
+        var current = WorldMap;
+        (int Fuel, int Goods, bool MajorEvent, WorldMapState Map) SettleOperations(int fuel, int goods)
+        {
+            int fuelUsed = 0, goodsUsed = 0;
+            var step = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, current!, (_, cost) =>
+            {
+                if (fuel - fuelUsed < cost.Fuel || goods - goodsUsed < cost.Goods) return false;
+                fuelUsed += cost.Fuel;
+                goodsUsed += cost.Goods;
+                return true;
+            });
+            current = step.State;
+            battles.AddRange(step.CompletedBattles);
+            reactions.AddRange(step.Reactions);
+            logs.AddRange(step.NewLogs);
+            return (fuelUsed, goodsUsed, step.ShouldPause, current);
+        }
+        GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign!, this, map, days, stopOnEvent,
+            current == null ? null : SettleOperations);
+        WorldMap = current;
+        LastWorldDayResult = current == null ? null : new(current, battles.ToArray(), reactions.ToArray(), logs.ToArray());
+
         var rc = Submit(CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent), CurrentRevision);
         if (rc.Status == ReceiptStatus.Rejected)
+        {
             GrandCampaign = prev;
+            WorldMap = prevWorldMap;
+            LastWorldDayResult = prevLastWorld;
+        }
         return rc;
     }
 
     public CommandReceipt ResolveGrandDecision(string choiceId, string issuer = "player") =>
         Submit(CommandEnvelope.ResolveGrandDecision(NextRequestId(issuer), choiceId), CurrentRevision);
+
+    public CommandReceipt StartNationalProject(string projectId, string issuer = "player") =>
+        Submit(CommandEnvelope.StartProject(NextRequestId(issuer), projectId), CurrentRevision);
+
+    public CommandReceipt RedeployFormation(WorldAtlas atlas, string formationId, string targetRegionId, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.RedeployFormation(NextRequestId(issuer), formationId, targetRegionId), CurrentRevision);
+    }
+
+    public void AttachWorldAtlas(WorldAtlas atlas) => attachedAtlas = atlas;
+
+    public WorldMapState EnsureWorldMap(WorldAtlas atlas)
+    {
+        attachedAtlas = atlas;
+        return WorldMap ??= WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay };
+    }
+
+    public (CommandReceipt Receipt, WorldActionResult Result) ApplyWorldMapAction(
+        WorldAtlas atlas, string actionKind, string targetNationCode, string? targetRegionId = null, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        var rc = Submit(CommandEnvelope.WorldAction(NextRequestId(issuer), actionKind, targetNationCode, targetRegionId), CurrentRevision);
+        return (rc, rc.Status == ReceiptStatus.Accepted ? lastAction! :
+            new WorldActionResult(false, WorldMap ?? WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay }, rc.Message));
+    }
+
+    private WorldActionResult? lastAction;
+    public int StrategicDay => GrandCampaign is { Active: true } gc ? gc.Day : World.Day;
+    public WorldSupplyCost AvailableWorldSupply => GrandCampaign is { Active: true } gc
+        ? new(gc.Fuel, gc.Goods) : World.AvailableWorldSupply;
 
     private (bool Ok, RejectReason Reason, string Message) TryApply(CommandEnvelope envelope)
     {
@@ -552,6 +642,8 @@ public sealed class CampaignSession
                 if (disclosures.Any(x => x.Id == disc.Id))
                     return (false, RejectReason.InvalidParameter, $"已存在同编号公开计划 {disc.Id}。");
                 disclosures.Add(disc);
+                if (WorldMap != null)
+                    WorldMap = WorldMapEngine.ApplyDisclosureSync(attachedAtlas ?? WorldAtlas.Default, WorldMap, disc);
                 string audText = disc.IsWorld ? "全球 7 国" : string.Join("、", disc.Audience!.Select(c => DiplomacyEngine.Profile(c).Name));
                 return (true, RejectReason.None, $"已排入公开计划（第 {disc.Day} 日）：{DiplomacyEngine.ContentLabel(disc.Content)} / {DiplomacyEngine.StanceLabel(disc.Stance)} → {audText}");
 
@@ -643,6 +735,39 @@ public sealed class CampaignSession
                 {
                     return (false, RejectReason.InvalidParameter, ex.Message);
                 }
+
+            case CommandKind.WorldMapAction:
+                if (string.IsNullOrWhiteSpace(p.WorldActionKind) || string.IsNullOrWhiteSpace(p.TargetNationCode))
+                    return (false, RejectReason.InvalidParameter, "缺少全球战略指令参数。");
+                var atlas = attachedAtlas ?? WorldAtlas.Default;
+                var state = WorldMap ?? WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay };
+                var action = WorldMapEngine.ApplyAction(atlas, state, StrategicDay,
+                    p.WorldActionKind, p.TargetNationCode, p.TargetRegionId);
+                if (!action.Success) return (false, RejectReason.InvalidParameter, action.Message);
+                WorldMap = action.State;
+                lastAction = action;
+                return (true, RejectReason.None, action.Message);
+
+            case CommandKind.StartNationalProject:
+                if (string.IsNullOrWhiteSpace(p.ProjectId))
+                    return (false, RejectReason.InvalidParameter, "缺少国家工程编号。");
+                if (GrandCampaign is not { Active: true })
+                    return (false, RejectReason.WindowClosed, "需进入 1936–1949 大战略阶段后方可立项国家工程。");
+                var (projOk, nextGc, projMsg) = GrandCampaignEngine.StartNationalProject(GrandCampaign, p.ProjectId);
+                if (!projOk) return (false, RejectReason.InsufficientResource, projMsg);
+                GrandCampaign = nextGc;
+                return (true, RejectReason.None, projMsg);
+
+            case CommandKind.DeployFormation:
+                if (string.IsNullOrWhiteSpace(p.FormationId) || string.IsNullOrWhiteSpace(p.TargetRegionId))
+                    return (false, RejectReason.InvalidParameter, "缺少编队调防参数。");
+                var fAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var fState = WorldMap ?? WorldMapEngine.CreateInitial(fAtlas) with { CurrentDay = StrategicDay };
+                var fAct = WorldMapEngine.RedeployFormation(fAtlas, fState, p.FormationId, p.TargetRegionId);
+                if (!fAct.Success) return (false, RejectReason.InvalidParameter, fAct.Message);
+                WorldMap = fAct.State;
+                lastAction = fAct;
+                return (true, RejectReason.None, fAct.Message);
 
             default:
                 return (false, RejectReason.InvalidParameter, $"不支持的指令类型 {envelope.Kind}");

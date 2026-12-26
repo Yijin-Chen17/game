@@ -41,7 +41,7 @@ public sealed partial class SearchOverlay : Control
         {
             Position = new(18, 42),
             Size = new(504, 36),
-            PlaceholderText = "搜索节点、线路、神兽、合同或运单号（如：上海、SA、应龙、油港）"
+            PlaceholderText = "搜索国家、地区、节点或线路（例如日本、上海、SA）"
         };
         input.AddThemeFontOverride("font", font);
         input.AddThemeFontSizeOverride("font_size", 14);

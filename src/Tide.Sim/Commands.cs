@@ -29,7 +29,10 @@ public enum CommandKind
     SetTheaterOrder,
     EnterGrandCampaign,
     StepGrandCampaign,
-    ResolveGrandDecision
+    ResolveGrandDecision,
+    WorldMapAction,
+    StartNationalProject,
+    DeployFormation
 }
 
 public enum ReceiptStatus
@@ -83,7 +86,12 @@ public sealed record CommandPayload(
     TheaterDirective? TheaterDirective = null,
     int? GrandStepDays = null,
     bool? StopOnEvent = null,
-    string? GrandChoiceId = null);
+    string? GrandChoiceId = null,
+    string? WorldActionKind = null,
+    string? TargetNationCode = null,
+    string? TargetRegionId = null,
+    string? ProjectId = null,
+    string? FormationId = null);
 
 public sealed record CommandEnvelope(
     RequestId RequestId,
@@ -158,6 +166,15 @@ public sealed record CommandEnvelope(
 
     public static CommandEnvelope ResolveGrandDecision(RequestId id, string choiceId, string? note = null) =>
         new(id, CommandKind.ResolveGrandDecision, new(GrandChoiceId: choiceId), note);
+
+    public static CommandEnvelope WorldAction(RequestId id, string actionKind, string targetNationCode, string? targetRegionId = null, string? note = null) =>
+        new(id, CommandKind.WorldMapAction, new(WorldActionKind: actionKind, TargetNationCode: targetNationCode, TargetRegionId: targetRegionId), note);
+
+    public static CommandEnvelope StartProject(RequestId id, string projectId, string? note = null) =>
+        new(id, CommandKind.StartNationalProject, new(ProjectId: projectId), note);
+
+    public static CommandEnvelope RedeployFormation(RequestId id, string formationId, string targetRegionId, string? note = null) =>
+        new(id, CommandKind.DeployFormation, new(FormationId: formationId, TargetRegionId: targetRegionId), note);
 }
 
 public sealed record CommandReceipt(

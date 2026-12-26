@@ -62,7 +62,7 @@ public sealed partial class DiplomacyView : Panel
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
         // Top header
-        ThemeTokens.MakeLabel(this, "外事与情报暴露  /  GDD 03 · 06", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "七国交涉    /    选受众、预览影响、排入日程", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "七国反应与主动公开规划器", 22, 30, 320, 30, 22, ThemeTokens.PaperLight, font);
         coalitionMeta = ThemeTokens.MakeLabel(this, "", 346, 36, 720, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -96,7 +96,7 @@ public sealed partial class DiplomacyView : Panel
         rightPanel.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0f2b30"), ThemeTokens.BrassLine, 6, 1));
         AddChild(rightPanel);
 
-        ThemeTokens.MakeLabel(rightPanel, "政策预设（GDD 06 五类路线）", 14, 10, 220, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(rightPanel, "选择交涉方案", 14, 10, 220, 18, 11, ThemeTokens.Gold, font);
         (DisclosurePolicyPreset Preset, string Name)[] presets =
         [
             (DisclosurePolicyPreset.CautiousContact, "谨慎接触"),
@@ -223,6 +223,14 @@ public sealed partial class DiplomacyView : Panel
     {
         this.session = session;
         liveSnapshot = DiplomacyEngine.EvaluateSession(session);
+        RefreshControlsAndPreview();
+    }
+
+    public void TargetPower(string code)
+    {
+        draftAudience.Clear();
+        draftAudience.Add(code);
+        draftIsWorld = false;
         RefreshControlsAndPreview();
     }
 

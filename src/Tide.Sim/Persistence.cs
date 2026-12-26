@@ -217,6 +217,16 @@ public static class SaveStore
                 return new(path, PreflightStatus.Corrupted, null, "存档关键数据块缺失。", hasBackup);
 
             string expectedHash = ComputeIntegrityHash(doc.Header, doc.ContentLock, doc.Session);
+            // Pre-war v2 files stored only five world fields. Verify the original signed shape
+            // before deserialization defaults add the new calendar and operation fields.
+            if (root["session"]?["worldMap"] is JsonObject map && !map.ContainsKey("currentDay"))
+            {
+                var original = JsonSerializer.Serialize(new
+                {
+                    header = root["header"], contentLock = root["contentLock"], session = root["session"]
+                }, Scenario.JsonOptions);
+                expectedHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(original)));
+            }
             if (!string.Equals(expectedHash, doc.IntegrityHash, StringComparison.OrdinalIgnoreCase))
                 return new(path, PreflightStatus.Corrupted, doc.Header, "存档完整性校验失败（文件可能损坏或被篡改）。", hasBackup);
 
@@ -439,6 +449,16 @@ public static class SaveStore
         {
             return (new UiBookmark(), "界面可选块已损坏，已自动恢复默认视角（模拟数据完全不受影响）。");
         }
+    }
+
+    public static bool DeleteSave(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string full = Path.GetFullPath(path);
+        bool existed = File.Exists(full);
+        TryDeleteQuietly(full);
+        TryDeleteQuietly(full + ".bak");
+        return existed;
     }
 
     private static void TryDeleteQuietly(string path)
