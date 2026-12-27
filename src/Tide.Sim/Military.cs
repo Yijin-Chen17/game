@@ -437,6 +437,31 @@ public static class MilitaryEngine
                 w.Rescued ? "近海救援归建待命" : "东海常规巡航", false, 100, 100)
         };
 
+        if (session.WorldMap?.Formations is { Length: > 0 } liveForms)
+        {
+            var atlas = WorldAtlas.Default;
+            var byId = liveForms.ToDictionary(f => f.Id, StringComparer.Ordinal);
+            for (int i = 0; i < formations.Length; i++)
+            {
+                if (!byId.TryGetValue(formations[i].Id, out var lf)) continue;
+                bool busy = formations[i].BusyInCampaign || !string.IsNullOrEmpty(lf.AssignedOpId);
+                string rName = atlas.FindRegion(lf.RegionId)?.Name ?? lf.RegionId;
+                string liveText = !string.IsNullOrEmpty(lf.AssignedOpId)
+                    ? (lf.StatusLabel.Contains(rName) ? lf.StatusLabel : $"{lf.StatusLabel} · {rName}")
+                    : formations[i].BusyInCampaign
+                        ? formations[i].LiveStatus
+                        : (lf.StatusLabel.Contains(rName) ? lf.StatusLabel : $"{lf.StatusLabel} ({rName})");
+                formations[i] = formations[i] with
+                {
+                    HomeSite = lf.RegionId,
+                    LiveStatus = liveText,
+                    BusyInCampaign = busy,
+                    Org = lf.Org,
+                    Condition = lf.Condition
+                };
+            }
+        }
+
         var dip = DiplomacyEngine.EvaluateSession(session);
         var coalitionCodes = dip.Coalition.EligiblePowers;
         string? effectiveAbsent = dir.ManualAbsentPower;

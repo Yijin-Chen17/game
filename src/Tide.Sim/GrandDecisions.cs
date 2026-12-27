@@ -52,8 +52,66 @@ public static class GrandDecisionCatalog
         bool esBlocked,
         bool subDone,
         int tradePartners,
-        HashSet<string> triggeredIds)
+        HashSet<string> triggeredIds,
+        int capturedForeignRegions = 0,
+        bool controlsOverseasOil = false,
+        int worldCoalitionCount = 0)
     {
+        // Dynamic Reactive Crises (only fire when player actively reshapes the world map!)
+        if (controlsOverseasOil && !triggeredIds.Contains("dec_overseas_oil_charter"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_overseas_oil_charter", day, date, "HOL", "南洋与海湾油田管委会", GrandProposalKind.CrisisDecision,
+                "《海外产油区接管与原油外运体制》",
+                "我军已实际控制海外关键油田，但当地炼化设备仍属 1936 年旧式规格，且油轮装运需与当地劳工及远洋护航统筹协调。",
+                1,
+                "精卫与应龙建议：投入现代钻采设备改建油港，可显著提升海外日产原油并缓和当地抵触。",
+                [
+                    new("oil_modernize", "派工程队升级油田与装卸泊位", "工业品-1000 · 财政-2000 · 油+4500 · 信任+6 · 满意度+1.5",
+                        FuelDelta: 4500, GoodsDelta: -1000, TreasuryDelta: -2000, TrustDelta: 6, SatisfactionDelta: 150),
+                    new("oil_extract_max", "军管优先强采，油轮满载直运上海", "油+6000 · 危机+10 · 信任-8",
+                        FuelDelta: 6000, TrustDelta: -8, CrisisDelta: 10),
+                    new("oil_joint_venture", "与当地设立合资石油公司分成", "油+2500 · 财政+3000 · 信任+10 · 危机-8",
+                        FuelDelta: 2500, TreasuryDelta: 3000, TrustDelta: 10, CrisisDelta: -8)
+                ]);
+        }
+
+        if (worldCoalitionCount >= 3 && !triggeredIds.Contains("dec_world_coalition_ultimatum"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_world_coalition_ultimatum", day, date, "GBR", "多国联防联合照会团", GrandProposalKind.AiBlockadeWarning,
+                "《多国联防最后通牒：限制战线扩张与航道核查》",
+                $"全球已有 {worldCoalitionCount} 个主要国家结成对华联防阵线，联名要求立即冻结海外军事扩张并接受港口通航监督。",
+                2,
+                "青鸟警示：若此时硬顶联防，海上补给将面临多国联合封锁；宣布有限安全边界可分化英美中间派。",
+                [
+                    new("coalition_deescalate", "发表《亚太航道安全白皮书》主动降温", "财政-2000 · 信任+14 · 危机-18 · 联署-2",
+                        TreasuryDelta: -2000, TrustDelta: 14, CrisisDelta: -18, CoalitionDelta: -2),
+                    new("coalition_divide", "以现代机床配额拉拢中立大国分化联防", "工业品-1500 · 信任+8 · 危机-10 · 联署-1",
+                        GoodsDelta: -1500, TrustDelta: 8, CrisisDelta: -10, CoalitionDelta: -1),
+                    new("coalition_defy", "严词驳回通牒，宣布全域战备总动员", "油-1200 · 危机+16 · 联署+1 · 满意度+1.0",
+                        FuelDelta: -1200, CrisisDelta: 16, CoalitionDelta: 1, SatisfactionDelta: 100)
+                ]);
+        }
+
+        if (capturedForeignRegions >= 4 && date >= new DateOnly(1937, 1, 1) && !triggeredIds.Contains("dec_occupied_governance"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_occupied_governance", day, date, "CHN", "海外战区军政协调署", GrandProposalKind.CrisisDecision,
+                "《海外实控区治理体制：现代电网与民生接入方案》",
+                $"我方已实控 {capturedForeignRegions} 处海外战略区，当地旧式基础设施破败，驻军补给与治安压力持续上升。",
+                4,
+                "应龙建议：输出民用电力与粮食稳价体系虽耗时耗财，却能把占领区转化为稳定的工业腹地。",
+                [
+                    new("gov_modern_integrate", "导入现代电力、医疗与粮食稳价网", "财政-3500 · 工业品-1200 · 信任+10 · 危机-10 · 满意度+2.5",
+                        GoodsDelta: -1200, TreasuryDelta: -3500, TrustDelta: 10, CrisisDelta: -10, SatisfactionDelta: 250),
+                    new("gov_autonomy_pact", "扶植地方自治政府并保留军事基地", "财政-1000 · 信任+6 · 危机-6",
+                        TreasuryDelta: -1000, TrustDelta: 6, CrisisDelta: -6),
+                    new("gov_military_rule", "维持战时军管，压缩行政开支", "财政+2000 · 危机+8 · 信任-6",
+                        TreasuryDelta: 2000, TrustDelta: -6, CrisisDelta: 8)
+                ]);
+        }
+
         // 1. 1936-09-15: Autonomous 7-Nation AI Industrial Trade Offer (Germany / Britain)
         if (date >= new DateOnly(1936, 9, 15) && !triggeredIds.Contains("dec_1936_trade"))
         {

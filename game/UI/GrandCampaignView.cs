@@ -20,6 +20,9 @@ public sealed partial class GrandCampaignView : Panel
     private readonly Label headerMeta;
     private readonly GrandMetricsWidget metricsWidget;
     private readonly GrandTrendChartWidget trendWidget;
+    private readonly Control ledgerPane, projectsPane;
+    private readonly Button tabLedgerBtn, tabProjectsBtn;
+    private readonly VBoxContainer projectsBox;
     private readonly Panel decisionCard;
     private readonly Label decBadge, decTitle, decBrief, decAdvisor;
     private readonly CirclePortrait decAvatar;
@@ -28,13 +31,13 @@ public sealed partial class GrandCampaignView : Panel
     private readonly VBoxContainer chronicleBox;
     private readonly Label qilinBrief;
     private readonly Button btnStep7, btnStep30, btnStep90, btnStep365, btnNextEvt, btnTo1949, btnSandbox1950, btnOpenEpilogue;
-    private readonly System.Collections.Generic.Dictionary<string, Button> projectBtns = new(StringComparer.Ordinal);
+    private bool showProjectsTab;
     private string? inlineNotice;
     private bool inlineNoticeAlert;
 
     public event Action<int, bool>? AdvanceRequested;
     public event Action<string>? DecisionChosen;
-    public event Action<string>? ProjectLaunched;
+    public event Action<string>? ProjectStartRequested;
     public event Action? OpenGrandEpilogueRequested;
     public event Action? EnableSandboxRequested;
     public event Action? SaveRequested;
@@ -71,34 +74,51 @@ public sealed partial class GrandCampaignView : Panel
         btnSandbox1950 = ThemeTokens.MakeButton(bar, "切入 1950+ 无限沙盒", 812, 7, 164, 28, 11, font, () => EnableSandboxRequested?.Invoke());
         ThemeTokens.MakeButton(bar, "保存存档", 986, 7, 86, 28, 12, font, () => SaveRequested?.Invoke());
 
-        // Left Pane: Coupled Metrics + Multi-Year Trend Chart
-        var leftTop = new Panel { Position = new(22, 120), Size = new(540, 206) };
+        // Left Pane Tab Switcher: Coupled Ledger & Curve vs National Strategic Engineering Projects
+        tabLedgerBtn = ThemeTokens.MakeButton(this, "耦合总账与曲线", 22, 118, 264, 28, 12, font, () =>
+        {
+            showProjectsTab = false;
+            if (session != null) Bind(session);
+        });
+        tabProjectsBtn = ThemeTokens.MakeButton(this, "国家战略工程 (0/6)", 294, 118, 268, 28, 12, font, () =>
+        {
+            showProjectsTab = true;
+            if (session != null) Bind(session);
+        });
+
+        ledgerPane = new Control { Position = new(22, 152), Size = new(540, 414) };
+        AddChild(ledgerPane);
+
+        var leftTop = new Panel { Position = new(0, 0), Size = new(540, 202) };
         leftTop.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
-        AddChild(leftTop);
-        ThemeTokens.MakeLabel(leftTop, "跨系统每日真实耦合总账（油路 · 备件 · 军务 · 民生 · 财政）", 14, 8, 512, 20, 11, ThemeTokens.Gold, font);
-        metricsWidget = new GrandMetricsWidget(font) { Position = new(12, 32), Size = new(516, 166) };
+        ledgerPane.AddChild(leftTop);
+        ThemeTokens.MakeLabel(leftTop, "跨系统每日真实耦合总账（油路 · 海外回运 · 备件 · 军务 · 民生 · 财政）", 14, 7, 512, 20, 11, ThemeTokens.Gold, font);
+        metricsWidget = new GrandMetricsWidget(font) { Position = new(12, 30), Size = new(516, 166) };
         leftTop.AddChild(metricsWidget);
 
-        var leftBot = new Panel { Position = new(22, 334), Size = new(540, 232) };
+        var leftBot = new Panel { Position = new(0, 210), Size = new(540, 204) };
         leftBot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
-        AddChild(leftBot);
-        ThemeTokens.MakeLabel(leftBot, "1936–1949+ 多年度国力演化曲线（满意度 · 民生覆盖 · 燃油 · 备件）", 14, 6, 512, 18, 11, ThemeTokens.Gold, font);
-        trendWidget = new GrandTrendChartWidget(font) { Position = new(12, 26), Size = new(516, 146) };
+        ledgerPane.AddChild(leftBot);
+        ThemeTokens.MakeLabel(leftBot, "1936–1949+ 多年度国力演化曲线（满意度 · 民生覆盖 · 燃油 · 备件）", 14, 7, 512, 20, 11, ThemeTokens.Gold, font);
+        trendWidget = new GrandTrendChartWidget(font) { Position = new(12, 28), Size = new(516, 170) };
         leftBot.AddChild(trendWidget);
-
-        // Four Strategic National Projects quick-build strip tucked cleanly below trend chart
-        leftBot.AddChild(new ColorRect { Position = new(12, 175), Size = new(516, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
-        ThemeTokens.MakeLabel(leftBot, "四大国家工程：", 12, 181, 88, 22, 10, ThemeTokens.Gold, font);
-        for (int i = 0; i < GrandProjectCatalog.All.Length; i++)
-        {
-            var proj = GrandProjectCatalog.All[i];
-            string pid = proj.Id;
-            var pb = ThemeTokens.MakeButton(leftBot, proj.ShortName, 94 + i * 109, 181, 104, 24, 10, font, () => ProjectLaunched?.Invoke(pid));
-            pb.TooltipText = $"{proj.Title}\n成本：财政 {proj.TreasuryCost:N0} · 工业品 {proj.GoodsCost:N0} · 燃油 {proj.FuelCost:N0}\n实效：{proj.EffectSummary}";
-            projectBtns[pid] = pb;
-        }
-        btnOpenEpilogue = ThemeTokens.MakeButton(leftBot, "阅览 1949 时代终章史册 →", 12, 208, 516, 20, 10, font, () => OpenGrandEpilogueRequested?.Invoke());
+        btnOpenEpilogue = ThemeTokens.MakeButton(leftBot, "阅览 1949 时代终章史册 →", 12, 172, 516, 26, 11, font, () => OpenGrandEpilogueRequested?.Invoke());
         btnOpenEpilogue.Visible = false;
+
+        projectsPane = new Panel { Position = new(22, 152), Size = new(540, 414), Visible = false };
+        ((Panel)projectsPane).AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
+        AddChild(projectsPane);
+        ThemeTokens.MakeLabel(projectsPane, "国家长期战略工程队列（同时施工上限 2 项 · 竣工永久改变每日耦合账目）", 14, 8, 512, 20, 11, ThemeTokens.Gold, font);
+        var projScroll = new ScrollContainer
+        {
+            Position = new(10, 32),
+            Size = new(520, 374),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
+        };
+        projectsPane.AddChild(projScroll);
+        projectsBox = new VBoxContainer { CustomMinimumSize = new(508, 0), Size = new(508, 0) };
+        projectsBox.AddThemeConstantOverride("separation", 6);
+        projScroll.AddChild(projectsBox);
 
         // Right Pane: Interactive Crisis / AI Proposal Card + Archival Parchment Chronicle
         var rightSheet = new Panel { Position = new(574, 120), Size = new(534, 446) };
@@ -175,23 +195,29 @@ public sealed partial class GrandCampaignView : Panel
         btnStep7.TooltipText = btnStep30.TooltipText = btnStep90.TooltipText = btnStep365.TooltipText = btnNextEvt.TooltipText = btnTo1949.TooltipText = pendingTip;
         ThemeTokens.StyleButton(btnSandbox1950, active: sandbox, primary: at1949);
 
-        foreach (var proj in GrandProjectCatalog.All)
-        {
-            var pb = projectBtns[proj.Id];
-            bool done = gc.HasProject(proj.Id);
-            bool afford = gc.Treasury >= proj.TreasuryCost && gc.Goods >= proj.GoodsCost && gc.Fuel >= proj.FuelCost;
-            pb.Text = done ? $"✓ {proj.ShortName}" : proj.ShortName;
-            pb.Disabled = done || !afford;
-            ThemeTokens.StyleButton(pb, active: done);
-        }
+        int doneCount = gc.CompletedProjectIds?.Length ?? 0;
+        int activeCount = gc.ActiveProjects?.Length ?? 0;
+        tabProjectsBtn.Text = activeCount > 0
+            ? $"国家战略工程 ({doneCount}/6 · 在建{activeCount})"
+            : $"国家战略工程 ({doneCount}/6)";
+        ThemeTokens.StyleButton(tabLedgerBtn, active: !showProjectsTab);
+        ThemeTokens.StyleButton(tabProjectsBtn, active: showProjectsTab, primary: activeCount > 0 && !showProjectsTab);
+        ledgerPane.Visible = !showProjectsTab;
+        projectsPane.Visible = showProjectsTab;
+
         btnOpenEpilogue.Visible = gc.Reached1949End;
         if (gc.Reached1949End)
         {
             ThemeTokens.StyleButton(btnOpenEpilogue, active: false, primary: true);
-            trendWidget.Size = new(516, 146);
+            trendWidget.Size = new(516, 140);
+        }
+        else
+        {
+            trendWidget.Size = new(516, 170);
         }
 
         metricsWidget.SetState(gc);
+        RenderProjects(gc);
         var chartSeries = gc.YearlyHistory.ToList();
         if (chartSeries.Count > 0 && gc.Date.Year > chartSeries[^1].Year)
         {
@@ -281,6 +307,52 @@ public sealed partial class GrandCampaignView : Panel
         }
     }
 
+    private void RenderProjects(GrandCampaignState gc)
+    {
+        foreach (var child in projectsBox.GetChildren()) child.QueueFree();
+        int activeCount = gc.ActiveProjects?.Length ?? 0;
+        foreach (var def in NationalProjectCatalog.All)
+        {
+            bool done = gc.HasProject(def.Id);
+            var active = gc.ActiveProjects?.FirstOrDefault(p => p.Id == def.Id);
+            bool canAfford = gc.Goods >= def.GoodsCost && gc.Treasury >= def.TreasuryCost;
+            bool slotFree = activeCount < NationalProjectCatalog.MaxConcurrentProjects;
+
+            var card = new Panel { CustomMinimumSize = new(506, 56), Size = new(506, 56) };
+            Color borderCol = done ? ThemeTokens.Mint : active != null ? ThemeTokens.GoldBright : ThemeTokens.BrassLine;
+            card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("112f35"), borderCol, 5, 1));
+            projectsBox.AddChild(card);
+
+            ThemeTokens.MakeLabel(card, $"[{def.Category}] {def.Name}", 10, 5, 340, 18, 12,
+                done ? ThemeTokens.Mint : ThemeTokens.PaperLight, font);
+            ThemeTokens.MakeLabel(card, def.BenefitSummary, 10, 24, 360, 16, 10, ThemeTokens.Gold, font);
+            ThemeTokens.MakeLabel(card, $"造价：工业品 {def.GoodsCost:N0} · 财政 {def.TreasuryCost:N0} · 工期 {def.DurationDays} 日",
+                10, 39, 360, 14, 9, ThemeTokens.Dim, font);
+
+            string pid = def.Id;
+            if (done)
+            {
+                var badge = ThemeTokens.MakeLabel(card, "已竣工投产 ✓", 386, 16, 110, 22, 11, ThemeTokens.Mint, font, HorizontalAlignment.Center);
+                _ = badge;
+            }
+            else if (active != null)
+            {
+                ThemeTokens.MakeLabel(card, $"施工 {active.ProgressPct}% · 剩{active.DaysRemaining}日", 376, 10, 122, 18, 10, ThemeTokens.GoldBright, font, HorizontalAlignment.Center);
+                var bg = new ColorRect { Position = new(382, 34), Size = new(110, 6), Color = new Color("091b1f") };
+                card.AddChild(bg);
+                card.AddChild(new ColorRect { Position = new(382, 34), Size = new(110f * active.ProgressPct / 100f, 6), Color = ThemeTokens.GoldBright });
+            }
+            else
+            {
+                var btn = ThemeTokens.MakeButton(card, "立项开工", 392, 12, 104, 32, 11, font,
+                    () => ProjectStartRequested?.Invoke(pid), primary: canAfford && slotFree);
+                btn.Disabled = !canAfford || !slotFree;
+                if (!slotFree) btn.TooltipText = "施工队列已满（最多同时 2 项）";
+                else if (!canAfford) btn.TooltipText = $"需要工业品 {def.GoodsCost:N0}、财政 {def.TreasuryCost:N0}";
+            }
+        }
+    }
+
     private void RenderChronicle(GrandCampaignState gc)
     {
         foreach (var child in chronicleBox.GetChildren()) child.QueueFree();
@@ -319,9 +391,12 @@ internal sealed partial class GrandMetricsWidget : Control
     {
         if (gc == null) return;
         var f = gc.LastFlow;
+        string fuelSub = f.OverseasOilExtract > 0
+            ? $"日净 {f.FuelDelta:+0;-0;0} (海外+{f.OverseasOilExtract})"
+            : $"日净 {f.FuelDelta:+0;-0;0} (海+{f.MaritimeFuelImport})";
         (string Label, string Val, string Delta, Color Col)[] cards =
         [
-            ("战略燃油储备", $"{gc.Fuel:N0}", $"日净 {f.FuelDelta:+0;-0;0} (海+{f.MaritimeFuelImport})", gc.Fuel > 2000 ? ThemeTokens.Gold : ThemeTokens.Alert),
+            ("战略燃油储备", $"{gc.Fuel:N0}", fuelSub, gc.Fuel > 2000 ? ThemeTokens.Gold : ThemeTokens.Alert),
             ("精密控制件", $"{gc.ControlUnits:N0}", $"替代 {gc.DomesticSubstitutionProgress}% · 日{f.ControlDelta:+0;-0;0}", gc.SubstitutionComplete ? ThemeTokens.Mint : ThemeTokens.Amber),
             ("工业品与财政", $"{gc.Goods:N0}件/{gc.Treasury:N0}", $"财政日{f.TreasuryDelta:+0;-0;0}", ThemeTokens.PaperLight),
             ("民生覆盖 / 在岗", $"{gc.HouseholdCoveragePct}% / {gc.EmploymentPct}%", $"满意度 {gc.Satisfaction:F2}", gc.HouseholdCoveragePct >= 90 ? ThemeTokens.Mint : ThemeTokens.Amber),

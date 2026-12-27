@@ -8,7 +8,7 @@ namespace Tide.Client.UI;
 /// <summary>
 /// Stage 08 Player Playtest Guide &amp; Live Diagnostics Overlay (F1 / 指南).
 /// Provides context-aware next-action recommendations, clickable full hotkey/workbench index,
-/// real-time performance &amp; budget telemetry (W1/W2/W3), and classic route comparison tips.
+/// and step-by-step instructions for logistics, diplomacy and warfare.
 /// </summary>
 public sealed partial class PlaytestGuideView : Panel
 {
@@ -19,8 +19,8 @@ public sealed partial class PlaytestGuideView : Panel
     private readonly Button recActionBtn;
     private Action? recAction;
 
-    private readonly Label perfTelemetry;
-    private readonly Label balanceHint;
+    private readonly Label supplyGuide;
+    private readonly Label worldGuide;
     private readonly Label baizeQuote;
 
     public event Action<string>? NavigateRequested;
@@ -37,15 +37,15 @@ public sealed partial class PlaytestGuideView : Panel
         ZIndex = 48;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024fa"), ThemeTokens.Gold, 8, 2, 22, new(0, 8)));
 
-        ThemeTokens.MakeLabel(this, "玩家执政导览  ·  全工作台索引  ·  引擎诊断", 24, 14, 520, 18, 11, ThemeTokens.Gold, font);
-        ThemeTokens.MakeLabel(this, "《潮汐 1936》试玩指南与运行诊断", 24, 32, 420, 30, 22, ThemeTokens.PaperLight, font);
+        ThemeTokens.MakeLabel(this, "首季目标    /    保障交通供油，按时完成春耕", 24, 14, 520, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "行动指南", 24, 32, 420, 30, 22, ThemeTokens.PaperLight, font);
         ThemeTokens.MakeButton(this, "×", 1040, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
 
         // LEFT COLUMN: Context-Aware Next Action + Full Clickable Workbench & Hotkey Grid
         var recCard = new Panel { Position = new(24, 72), Size = new(536, 134) };
         recCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("113339"), ThemeTokens.Gold, 6, 2, 8));
         AddChild(recCard);
-        ThemeTokens.MakeLabel(recCard, "当前局势 · 智能下一步推荐", 14, 10, 260, 18, 11, ThemeTokens.GoldBright, font);
+        ThemeTokens.MakeLabel(recCard, "当前局势 · 下一步", 14, 10, 260, 18, 11, ThemeTokens.GoldBright, font);
         recTitle = ThemeTokens.MakeLabel(recCard, "", 14, 30, 508, 24, 15, ThemeTokens.PaperLight, font);
         recDetail = ThemeTokens.MakeLabel(recCard, "", 14, 56, 354, 64, 11, ThemeTokens.Foreground, font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
@@ -58,22 +58,22 @@ public sealed partial class PlaytestGuideView : Panel
         var hotCard = new Panel { Position = new(24, 216), Size = new(536, 344) };
         hotCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(hotCard);
-        ThemeTokens.MakeLabel(hotCard, "全工作台与快捷操作速查（点击胶囊可直接切换面板）", 14, 10, 508, 20, 12, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(hotCard, "点击下方按钮前往对应界面", 14, 10, 508, 20, 12, ThemeTokens.Gold, font);
 
         (string Key, string Target, string Title, string Desc)[] panels =
         [
-            ("C", "dispatch", "调度工作台", "草案对比 · 车次时刻表 · 备用线"),
+            ("C", "dispatch", "燃油合同与调度", "选合同与护航 → 看预测 → 确认执行"),
             ("B", "cabinet", "神兽内阁", "六神兽会报 · 五席正式审议"),
             ("E", "inbox", "来电与复盘", "急电拍板 · 局内剪报 · 因果复盘"),
-            ("V", "diplomacy", "七国外交", "五维暴露 · 主动公开 · 七阶联署"),
-            ("G", "military", "现代军务", "一对多编队 · 七国甘特 · 十日防线"),
+            ("V", "diplomacy", "七国外交", "选立场与对象 → 预览 → 排入日程"),
+            ("G", "military", "现代军务", "选换防与排班 → 查看战报 → 签发"),
             ("N", "governance", "工民治理", "180日断供 · 百户民生 · 银行农季"),
             ("T", "theater", "东亚15区", "多跳寻路 · 西电东送 · 港口泊位"),
             ("H", "vision", "未来档案", "动态有效性 · 蝴蝶效应 · 自由沙盒"),
             ("Y", "grand", "14年大战略", "1936–1949 续局 · 危机与AI提案"),
             ("L", "archive", "国家档案库", "原子存档 · 决策节点 · 世界线分支"),
             ("M", "mods", "扩展包管理", "声明式JSON MOD · PackCheck校验"),
-            ("F1", "close", "地图与时钟", "空格启停 · 1–5调速 · 右键快捷菜单")
+            ("Tab", "world", "世界地图", "选地区 → 签约、进攻或停战谈判")
         ];
 
         for (int i = 0; i < panels.Length; i++)
@@ -113,22 +113,22 @@ public sealed partial class PlaytestGuideView : Panel
         diagSheet.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
         AddChild(diagSheet);
 
-        ThemeTokens.MakeLabel(diagSheet, "实时引擎性能与红线体检", 16, 12, 460, 22, 14, ThemeTokens.PaperInk, font);
+        ThemeTokens.MakeLabel(diagSheet, "买油与调度    /    先算到货时间", 16, 12, 460, 22, 14, ThemeTokens.PaperInk, font);
         diagSheet.AddChild(new ColorRect { Position = new(16, 38), Size = new(460, 1), Color = ThemeTokens.PaperRule });
 
         var teleBox = new Panel { Position = new(16, 48), Size = new(460, 178) };
         teleBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("ebe0c6"), ThemeTokens.PaperBorder, 4, 1));
         diagSheet.AddChild(teleBox);
-        perfTelemetry = ThemeTokens.MakeLabel(teleBox, "", 12, 10, 436, 158, 11, ThemeTokens.PaperInk, font,
+        supplyGuide = ThemeTokens.MakeLabel(teleBox, "", 12, 10, 436, 158, 14, ThemeTokens.PaperInk, font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
 
-        ThemeTokens.MakeLabel(diagSheet, "推荐试玩对照路线（验证一对多平衡与因果差异）", 16, 238, 460, 20, 13, ThemeTokens.PaperInk, font);
+        ThemeTokens.MakeLabel(diagSheet, "外交与战争    /    先选地图上的地区", 16, 238, 460, 20, 13, ThemeTokens.PaperInk, font);
         diagSheet.AddChild(new ColorRect { Position = new(16, 262), Size = new(460, 1), Color = ThemeTokens.PaperRule });
 
         var routeBox = new Panel { Position = new(16, 272), Size = new(460, 202) };
         routeBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("ebe0c6"), ThemeTokens.PaperBorder, 4, 1));
         diagSheet.AddChild(routeBox);
-        balanceHint = ThemeTokens.MakeLabel(routeBox, "", 12, 10, 436, 182, 11, ThemeTokens.PaperInk, font,
+        worldGuide = ThemeTokens.MakeLabel(routeBox, "", 12, 10, 436, 182, 14, ThemeTokens.PaperInk, font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
 
         // Bottom Baize Advisor Strip
@@ -138,12 +138,12 @@ public sealed partial class PlaytestGuideView : Panel
         var bFace = new CirclePortrait { Position = new(10, 8), Size = new(48, 48), RimColor = ThemeTokens.Gold, RimWidth = 1.8f };
         bFace.SetTexture(portraits[5]); // 白泽
         bBar.AddChild(bFace);
-        ThemeTokens.MakeLabel(bBar, "白泽 · 科研与档案总顾问（试玩提示与因果复盘）", 68, 6, 420, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(bBar, "白泽    /    复盘建议", 68, 6, 420, 18, 11, ThemeTokens.Gold, font);
         baizeQuote = ThemeTokens.MakeLabel(bBar, "", 68, 24, 960, 36, 11, ThemeTokens.Foreground, font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
     }
 
-    public void Bind(CampaignSession session, CompiledContent compiled, double lastStepMs)
+    public void Bind(CampaignSession session)
     {
         var w = session.World;
         var gc = session.GrandCampaign;
@@ -171,6 +171,13 @@ public sealed partial class PlaytestGuideView : Panel
             recActionBtn.Text = "开启 14 年续局 →";
             recAction = () => NavigateRequested?.Invoke("grand");
         }
+        else if (w.Day < session.Scenario.Rules.ContractDay)
+        {
+            recTitle.Text = "签约前比较油港扩建与铁路改造";
+            recDetail.Text = "点「至期末」查看预计缺油与春耕完成度。保留现有方案时，直接按空格运行到下一封来电。";
+            recActionBtn.Text = "规划燃油合同 →";
+            recAction = () => NavigateRequested?.Invoke("dispatch");
+        }
         else if (w.Day >= 55 && w.Day < 65)
         {
             recTitle.Text = "春耕运油关键窗口（第 61–65 日）：请核对两列油车时刻表";
@@ -188,34 +195,18 @@ public sealed partial class PlaytestGuideView : Panel
             recAction = () => NavigateRequested?.Invoke(gc is { Active: true } ? "grand" : "theater");
         }
 
-        // 2. Real-time engine & GDD 10 W1/W2/W3 budget telemetry
-        double fps = Engine.GetFramesPerSecond();
-        double heapMiB = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
-        string stepStr = lastStepMs > 0 ? $"{lastStepMs:F3} ms" : "< 0.05 ms";
-        string fpsStr = fps >= 5 ? $"{fps:F0} FPS" : "首帧初始化采样中";
-        string modNames = compiled.LoadedPacks.Length == 0
-            ? "仅基础剧本（0 扩展包）"
-            : string.Join("、", compiled.LoadedPacks.Select(p => $"{p.Name}@{p.Version}"));
-        perfTelemetry.Text =
-            $"· 实时画面帧率：{fpsStr}（目标 60 FPS · 帧耗预算 ≤ 16.7 ms）\n" +
-            $"· 最近单日模拟：{stepStr}（P0 预算 ≤ 10 ms · W1 200国基准 0.76 ms）\n" +
-            $"· 托管堆常驻内存：{heapMiB:F1} MiB（W1 预算 ≤ 3,072 MiB · W2 ≤ 5,120 MiB）\n" +
-            $"· 离线压测验收：P0 / W1 / W2 / W3(1936–1954) / A08 顺序无关 全部 PASS\n" +
-            $"· 长局存档优化：连续推进日志合并，19 年沙盒存档约 114 KiB（年增 ~3 KiB）\n" +
-            $"· 当前内容清单：{modNames}\n" +
-            $"· 目录校验指纹：#{compiled.CatalogFingerprint[..16]} · 指令累计 {session.CommandLog.Count} 条";
-
-        // 3. Curated playtest comparison routes (grounded in Stage 08 balance audit)
-        balanceHint.Text =
-            "【对照 1 · 和平工业共同体】\n" +
-            "油港扩建 + 提前国产替代 + 全民生补贴 + 危机优先威慑止战。\n" +
-            "→ 1949 满意度 ~95.5、外事零联署，迈入「人类工业与电网共同体」。\n" +
-            "【对照 2 · 东海封锁 vs 国内铁路电气化突围】\n" +
-            "1937 东亚照会选「强硬划设东海禁航区」触发南洋油轮绕行华南。\n" +
-            "→ 提前启用「国内铁路电气化」可在七国 5 阶联署下硬扛突围！\n" +
-            "【对照 3 · 1950+ 完全自由沙盒 & MOD 备用线】\n" +
-            "「扩展(M)」启用备用燃油专线化解加粮误期；「续局(Y)」可演化至 1950s。";
-
-        baizeQuote.Text = "所有规则与数值均为纯整数确定性运算：任何失误都可在「国家档案库(L)」从历史决策节点一键开新分支对比重演，也可随时运行 `./scripts/tide bench` 与 `./scripts/tide balance` 复核本机性能与十四年平衡矩阵。";
+        supplyGuide.Text = """
+            ① 按 E 回复来电。空格启停，句号走一天。
+            ② 第 30 日前按 C 选合同。小单二月中旬到油，扩港二月底到油，铁路节油但四月才到货。
+            ③ 第 32 日前决定护航。铁路方案建议留港。点「至期末」看缺油预测，再确认。
+            ④ 第 61 日前预留 2,000 份油，查车次避免误农时。
+            """;
+        worldGuide.Text = """
+            ① 点左侧「世界」返回全景，再点外国领土或国名。灰色区域不参与本剧本。
+            ② 商贸协定提升好感。要进口燃油，点「燃油合同」。要影响七国态度，点「七国交涉」选受众、立场和日期，再确认排入日程。
+            ③ 宣战后点两次「+1日」，选接壤或临海地区，点「进攻」核对每日油耗和工业品。
+            ④ 连续断供 3 日会撤退。点「停战谈判」可保留占领区，或撤军改善好感。
+            """;
+        baizeQuote.Text = "重要决定前按 L 存档。可以从历史节点另开分支，试试另一组合同与护航方案。想重练攻防时，按 Esc 选择「新手演练」。";
     }
 }

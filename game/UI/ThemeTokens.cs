@@ -137,13 +137,13 @@ public static class ThemeTokens
         }
 
         b.AddThemeStyleboxOverride("normal", MakeButtonBox(active ? new Color("e7c381") : InkCard, active ? GoldBright : new Color("4a6e6b")));
-        b.AddThemeStyleboxOverride("hover", MakeButtonBox(active ? GoldBright : TealHover, Gold));
-        b.AddThemeStyleboxOverride("pressed", MakeButtonBox(Ink, Gold));
+        b.AddThemeStyleboxOverride("hover", MakeButtonBox(active ? GoldBright : TealHover, Gold, 4, 2));
+        b.AddThemeStyleboxOverride("pressed", MakeButtonBox(new Color("26555c"), GoldBright, 4, 2));
         b.AddThemeStyleboxOverride("disabled", MakeButtonBox(new Color("0e2124"), new Color("2a4242")));
         b.AddThemeStyleboxOverride("focus", MakeButtonBox(Colors.Transparent, Gold, 5, 1));
         b.AddThemeColorOverride("font_color", active ? Ink : Foreground);
         b.AddThemeColorOverride("font_hover_color", active ? Ink : GoldBright);
-        b.AddThemeColorOverride("font_pressed_color", Foreground);
+        b.AddThemeColorOverride("font_pressed_color", GoldBright);
         b.AddThemeColorOverride("font_disabled_color", new Color("5b736f"));
     }
 
@@ -214,6 +214,9 @@ public static class ThemeTokens
         return lbl;
     }
 
+    /// <summary>Global hook invoked whenever any ThemeTokens button is clicked (for subtle tactile click audio/telemetry).</summary>
+    public static event Action<Button>? AnyButtonPressed;
+
     public static Button MakeButton(Control parent, string text, int x, int y, int w, int h,
         int fontSize, Font font, Action onClick, bool active = false, bool primary = false,
         bool onPaper = false, bool danger = false)
@@ -228,7 +231,11 @@ public static class ThemeTokens
         btn.AddThemeFontSizeOverride("font_size", fontSize);
         StyleButton(btn, active, primary, onPaper, danger);
         btn.Text = text;
-        btn.Pressed += onClick;
+        btn.Pressed += () =>
+        {
+            AnyButtonPressed?.Invoke(btn);
+            onClick();
+        };
         parent.AddChild(btn);
         btn.Size = new(w, h);
         return btn;

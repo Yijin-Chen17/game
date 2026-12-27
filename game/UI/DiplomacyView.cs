@@ -62,7 +62,7 @@ public sealed partial class DiplomacyView : Panel
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
         // Top header
-        ThemeTokens.MakeLabel(this, "外事与情报司  /  七国动态与主动公开", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "外事与情报司  /  选受众、预览影响、排入日程", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "七国反应与主动公开规划器", 22, 30, 320, 30, 22, ThemeTokens.PaperLight, font);
         coalitionMeta = ThemeTokens.MakeLabel(this, "", 346, 36, 720, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -225,6 +225,14 @@ public sealed partial class DiplomacyView : Panel
     {
         this.session = session;
         liveSnapshot = DiplomacyEngine.EvaluateSession(session);
+        RefreshControlsAndPreview();
+    }
+
+    public void TargetPower(string code)
+    {
+        draftAudience.Clear();
+        draftAudience.Add(code);
+        draftIsWorld = false;
         RefreshControlsAndPreview();
     }
 

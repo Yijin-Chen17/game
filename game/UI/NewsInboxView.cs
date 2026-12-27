@@ -157,10 +157,14 @@ public sealed partial class NewsInboxView : Control
                     c.IsWarning ? new Color("ef7e6288") : new Color("d7b06b30"), 4, 1));
                 chronicleHost.AddChild(row);
 
-                ThemeTokens.MakeLabel(row, $"D{c.Day:00} · {c.Title}", 10, 4, 228, 18, 12,
+                var titleLbl = ThemeTokens.MakeLabel(row, $"D{c.Day:00} · {c.Title}", 10, 4, 228, 18, 12,
                     c.IsWarning ? ThemeTokens.Alert : ThemeTokens.GoldBright, font);
-                ThemeTokens.MakeLabel(row, c.Detail, 10, 23, 228, 28, 10, ThemeTokens.Foreground, font,
+                titleLbl.ClipText = true;
+                titleLbl.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+
+                var detLbl = ThemeTokens.MakeLabel(row, c.Detail, 10, 23, 228, 28, 10, ThemeTokens.Foreground, font,
                     HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+                detLbl.TooltipText = c.Detail;
 
                 if (c.RetryCheckpointDay is int cpDay && s.Checkpoints.Any(cp => cp.Day == cpDay))
                 {

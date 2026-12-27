@@ -36,6 +36,7 @@ public sealed partial class MilitaryView : Panel
     private readonly Button btnCommit;
 
     public event Action<MilitaryDirective>? DirectiveCommitted;
+    public event Action<string, string>? FormationRedeployRequested;
     public event Action? CloseRequested;
 
     public MilitaryView(Font font, Texture2D baihuPortrait)
@@ -49,7 +50,7 @@ public sealed partial class MilitaryView : Panel
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
         // Top header
-        ThemeTokens.MakeLabel(this, "国防与现代军务司  /  一对多平衡与战区档期", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "防线推演与排班    /    进攻请在世界地图下令", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "三军编队调度与多战区推演", 22, 30, 340, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 360, 36, 708, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -58,10 +59,11 @@ public sealed partial class MilitaryView : Panel
         var rosterBox = new Panel { Position = new(22, 68), Size = new(574, 272) };
         rosterBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(rosterBox);
-        var rosterTip = ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（陆 3 · 空 2 · 海 2）——单挑保持代差，多线考验档期与换防", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
+        var rosterTip = ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（点击空闲编队可快速轮换驻防前沿战区 · 显示实时组织度/完好度）", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
         rosterTip.MouseFilter = MouseFilterEnum.Stop;
         rosterTip.TooltipText = "编队四维指标：感(侦察预警) · 协(指挥协同) · 效(打击效能) · 防(生存防护)\n组织度耗尽需后方轮换休整；完好度低于阈值需进坞大修并消耗精密控制件。";
         rosterWidget = new FormationRosterWidget(font) { Position = new(10, 32), Size = new(554, 232) };
+        rosterWidget.FormationClicked += OnFormationClicked;
         rosterBox.AddChild(rosterWidget);
 
         // Left Mid (574x218): 7-Nation Multi-Theater Schedule Gantt
@@ -155,8 +157,25 @@ public sealed partial class MilitaryView : Panel
 
     private void CommitDirective()
     {
-        if (session == null || session.World.Complete) return;
+        if (session == null || (session.World.Complete && session.GrandCampaign is not { Active: true })) return;
         DirectiveCommitted?.Invoke(BuildDraft());
+    }
+
+    private void OnFormationClicked(string formationId)
+    {
+        if (session == null) return;
+        var atlas = WorldAtlas.Default;
+        var wm = session.EnsureWorldMap(atlas);
+        var f = WorldMapEngine.GetFormations(wm).FirstOrDefault(x => x.Id == formationId);
+        if (f == null || !string.IsNullOrEmpty(f.AssignedOpId)) return;
+        var owned = WorldMapEngine.GetControlledRegions(atlas, wm, WorldMapEngine.PlayerNationCode)
+            .Where(r => f.Domain != MilitaryDomain.Sea || r.IsCoastal)
+            .OrderBy(r => r.Id, StringComparer.Ordinal)
+            .ToArray();
+        if (owned.Length <= 1) return;
+        int curIdx = Array.FindIndex(owned, r => r.Id == f.RegionId);
+        var nextReg = owned[(curIdx + 1) % owned.Length];
+        FormationRedeployRequested?.Invoke(formationId, nextReg.Id);
     }
 
     private void RefreshView()
@@ -188,7 +207,8 @@ public sealed partial class MilitaryView : Panel
         verdictLabel.AddThemeColorOverride("font_color", snap.TenDayWargame.HeldCount == 3 ? new Color("1f6b56") : ThemeTokens.Vermilion);
 
         bool changed = draft != session.MilitaryDirective;
-        btnCommit.Disabled = session.World.Complete;
+        bool locked = session.World.Complete && session.GrandCampaign is not { Active: true };
+        btnCommit.Disabled = locked;
         btnCommit.Text = changed ? "签发军务战备预案（更新正式指令）" : "与当前生效战备预案一致";
         statusLabel.Text = session.MilitaryDirective.RotateLandDay7
             ? $"当前生效预案：第 7 日陆军换防 · {(session.MilitaryDirective.StaggerSchedule ? "外交错峰排班" : "同步七线排班")}"
@@ -200,12 +220,32 @@ internal sealed partial class FormationRosterWidget(Font font) : Control
 {
     private StandingFormation[] formations = [];
     private Dictionary<string, string[]> assignments = new();
+    private int hoveredIndex = -1;
+    public event Action<string>? FormationClicked;
 
     public void SetData(StandingFormation[] items, Dictionary<string, string[]> unitAssignments)
     {
         formations = items;
         assignments = unitAssignments;
+        MouseFilter = MouseFilterEnum.Stop;
+        MouseDefaultCursorShape = CursorShape.PointingHand;
         QueueRedraw();
+    }
+
+    public override void _GuiInput(InputEvent ev)
+    {
+        if (ev is InputEventMouseMotion mm)
+        {
+            int idx = (int)(mm.Position.Y / 32f);
+            if (idx < 0 || idx >= formations.Length) idx = -1;
+            if (hoveredIndex != idx) { hoveredIndex = idx; QueueRedraw(); }
+        }
+        else if (ev is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } mb)
+        {
+            int idx = (int)(mb.Position.Y / 32f);
+            if (idx >= 0 && idx < formations.Length && !formations[idx].BusyInCampaign)
+                FormationClicked?.Invoke(formations[idx].Id);
+        }
     }
 
     public override void _Draw()
@@ -217,8 +257,9 @@ internal sealed partial class FormationRosterWidget(Font font) : Control
             var card = MilitaryEngine.Cards[f.CardCode];
             float y = i * rowH;
             var rect = new Rect2(0, y, Size.X, rowH - 3f);
-            Color bg = f.BusyInCampaign ? new Color("352416") : new Color("112f35");
-            Color bd = f.BusyInCampaign ? ThemeTokens.Amber : new Color("d7b06b30");
+            bool hover = i == hoveredIndex && !f.BusyInCampaign;
+            Color bg = f.BusyInCampaign ? new Color("352416") : hover ? new Color("194148") : new Color("112f35");
+            Color bd = f.BusyInCampaign ? ThemeTokens.Amber : hover ? ThemeTokens.GoldBright : new Color("d7b06b30");
             DrawRect(rect, bg);
             DrawRect(rect, bd, false, 1f);
 
@@ -233,17 +274,23 @@ internal sealed partial class FormationRosterWidget(Font font) : Control
             DrawRect(tag, domCol, false, 1f);
             DrawString(font, tag.Position + new Vector2(0, 14), f.Id, HorizontalAlignment.Center, 36, 11, domCol);
 
-            DrawString(font, new Vector2(48, y + 19), f.Name, HorizontalAlignment.Left, 128, 12, ThemeTokens.PaperLight);
-            DrawString(font, new Vector2(178, y + 19), $"感{card.Observe} 协{card.Command} 效{card.Effect} 防{card.Protection}",
-                HorizontalAlignment.Left, 152, 10, ThemeTokens.Dim);
-            DrawString(font, new Vector2(332, y + 19), f.LiveStatus, HorizontalAlignment.Left, 148, 10,
+            DrawString(font, new Vector2(48, y + 19), f.Name, HorizontalAlignment.Left, 116, 12, ThemeTokens.PaperLight);
+
+            // Live Org & Condition mini bars
+            DrawString(font, new Vector2(166, y + 13), $"组{f.Org}", HorizontalAlignment.Left, 34, 9, f.Org >= 70 ? ThemeTokens.Mint : ThemeTokens.Amber);
+            DrawRect(new Rect2(200, y + 7, 46, 5), new Color("091b1f"));
+            DrawRect(new Rect2(200, y + 7, 46f * Math.Clamp(f.Org / 100f, 0f, 1f), 5), f.Org >= 70 ? ThemeTokens.Mint : ThemeTokens.Amber);
+            DrawString(font, new Vector2(166, y + 25), $"完{f.Condition}", HorizontalAlignment.Left, 34, 9, ThemeTokens.Gold);
+            DrawRect(new Rect2(200, y + 19, 46, 5), new Color("091b1f"));
+            DrawRect(new Rect2(200, y + 19, 46f * Math.Clamp(f.Condition / 100f, 0f, 1f), 5), ThemeTokens.Gold);
+
+            DrawString(font, new Vector2(256, y + 19), f.LiveStatus, HorizontalAlignment.Left, 198, 10,
                 f.BusyInCampaign ? ThemeTokens.Amber : ThemeTokens.Mint);
 
-            string jobsTxt = assignments.TryGetValue(f.Id, out var j) && j.Length > 0
-                ? "排班:" + string.Join("", j)
-                : "机动";
-            DrawString(font, new Vector2(482, y + 19), jobsTxt, HorizontalAlignment.Right, 66, 11,
-                assignments.TryGetValue(f.Id, out var j2) && j2.Length > 0 ? ThemeTokens.GoldBright : ThemeTokens.Dim);
+            string jobsTxt = !f.BusyInCampaign && hover ? "点击调防→"
+                : assignments.TryGetValue(f.Id, out var j) && j.Length > 0 ? "排班:" + string.Join("", j) : "机动";
+            DrawString(font, new Vector2(458, y + 19), jobsTxt, HorizontalAlignment.Right, 90, 10,
+                hover ? ThemeTokens.GoldBright : assignments.TryGetValue(f.Id, out var j2) && j2.Length > 0 ? ThemeTokens.GoldBright : ThemeTokens.Dim);
         }
     }
 }

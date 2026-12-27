@@ -48,7 +48,20 @@ public sealed partial class Campaign
             .ToDictionary(n=>n.Id, n=>new Warehouse(n,scenario.Capacity));
     }
 
-    public DayReport Step(DayPolicy? policy = null)
+    public WorldSupplyCost AvailableWorldSupply => new(Port.Available(Cargo.Fuel), Factory.Available(Cargo.Goods));
+
+    internal bool SupplyOperation(ActiveWorldOperation operation, WorldSupplyCost cost)
+    {
+        var available = AvailableWorldSupply;
+        if (available.Fuel < cost.Fuel || available.Goods < cost.Goods) return false;
+        Move(Phase.Consumption, Port, Cargo.Fuel, -cost.Fuel, "战役补给", operation.Id);
+        Move(Phase.Consumption, Factory, Cargo.Goods, -cost.Goods, "战役补给", operation.Id);
+        return true;
+    }
+
+    public DayReport Step(DayPolicy? policy = null) => Step(policy, null);
+
+    internal DayReport Step(DayPolicy? policy, Action? settleOperations)
     {
         if (Complete) throw new InvalidOperationException("本期已封账");
         policy ??= new();
@@ -73,6 +86,7 @@ public sealed partial class Campaign
             foreach(var warehouse in warehouses.Values) warehouse.Release(warehouse.Held);
             queue.RemoveAll(o=>o.Item==Cargo.Fuel);
         }
+        settleOperations?.Invoke();
         Dispatch(policy);
         Unload();
         if (Day==R.RescueDay+2 && rescue) entries.Add(new(Phase.Arrival,"S","救援舰队返港"));

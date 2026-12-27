@@ -1039,6 +1039,24 @@ public static class ScenarioEvents
                 $"当前满足连续两周联署条件：{members}。可通过互惠承诺或定向商贸分化压力。", IsAlert: true));
         }
 
+        if (session.WorldMap is { } wm)
+        {
+            foreach (var op in wm.RecentOps.Where(o => o.IsWarEvent).TakeLast(6))
+            {
+                list.Add(new(Math.Max(1, op.Day), D(Math.Max(1, op.Day)), "《远东战讯》",
+                    $"【{op.ActionLabel}】{op.TargetCode} 战区战况通报",
+                    op.Summary, IsAlert: true));
+            }
+            foreach (var rx in WorldMapEngine.GetRecentReactions(wm)
+                .Where(r => r.IsSevere || r.Kind is WorldReactionKind.MilitaryAid or WorldReactionKind.PeaceOverture)
+                .TakeLast(6))
+            {
+                list.Add(new(Math.Max(1, rx.Day), D(Math.Max(1, rx.Day)), "《环球电讯》",
+                    rx.Title,
+                    rx.Detail, IsAlert: rx.IsSevere));
+            }
+        }
+
         return list.OrderByDescending(n => n.Day).ToArray();
     }
 }

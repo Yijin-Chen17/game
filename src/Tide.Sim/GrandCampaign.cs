@@ -19,6 +19,51 @@ public sealed record GrandYearlyPoint(
     int HouseholdCoveragePct,
     int CoalitionStageIndex);
 
+public sealed record NationalProjectDef(
+    string Id,
+    string Name,
+    string Category,
+    string BenefitSummary,
+    int GoodsCost,
+    int TreasuryCost,
+    int DurationDays,
+    int AdvisorIndex);
+
+public sealed record ActiveNationalProject(
+    string Id,
+    string Name,
+    int StartDay,
+    int TotalDays,
+    int DaysElapsed)
+{
+    public int DaysRemaining => Math.Max(0, TotalDays - DaysElapsed);
+    public int ProgressPct => TotalDays <= 0 ? 100 : Math.Clamp(DaysElapsed * 100 / TotalDays, 0, 100);
+}
+
+public static class NationalProjectCatalog
+{
+    public const int MaxConcurrentProjects = 2;
+
+    public static readonly NationalProjectDef[] All =
+    [
+        new("proj_control_line", "精密控制件母机产线", "工业自主",
+            "竣工即完成国产替代 · 控制件 +2/日 · 工业品 +8/日", 900, 4000, 90, 1),
+        new("proj_elec_rail", "全国电气化干线铁路网", "能源交通",
+            "全国燃油基础日耗 −18/日 · 战时调运抗压增强", 1400, 5500, 120, 1),
+        new("proj_nw_oil", "西北与东北能源基地扩产", "能源自主",
+            "国内自主产油 +32/日 · 显著降低海运封锁风险", 1200, 6000, 150, 1),
+        new("proj_deep_ports", "深水枢纽港群扩建", "海运外贸",
+            "海运原油与海外回运吞吐 +28/日 · 港务财政 +15/日", 1000, 4500, 100, 2),
+        new("proj_urban_grid", "百城电网与民生转岗工程", "社会民生",
+            "民生覆盖上限 +6% · 就业 +6% · 竣工满意度 +3.0", 800, 5000, 90, 4),
+        new("proj_fleet_dock", "现代海空编队综合修造坞", "国防保障",
+            "前线编队整备恢复速度翻倍 · 军费耗油 −6/日", 1300, 5000, 110, 3)
+    ];
+
+    public static NationalProjectDef? Find(string id) =>
+        All.FirstOrDefault(p => p.Id == id);
+}
+
 public sealed record GrandDayFlow(
     int FuelDelta,
     int ControlDelta,
@@ -26,7 +71,9 @@ public sealed record GrandDayFlow(
     int TreasuryDelta,
     int MilitaryFuelUpkeep,
     int MaritimeFuelImport,
-    int DomesticControlOutput);
+    int DomesticControlOutput,
+    int OverseasOilExtract = 0,
+    int OverseasGoodsExtract = 0);
 
 public sealed record GrandCampaignState(
     bool Active,
@@ -54,11 +101,16 @@ public sealed record GrandCampaignState(
     string[] TriggeredEventIds,
     GrandDecisionPrompt? PendingDecision = null,
     string? CustomOrderOverride = null,
+    ActiveNationalProject[]? ActiveProjects = null,
+    string[]? CompletedProjectIds = null,
     string[]? CompletedProjects = null)
 {
     public double Satisfaction => SatisfactionPermille / 100.0;
     public bool Reached1949End => Date >= new DateOnly(1949, 12, 31);
-    public bool HasProject(string id) => CompletedProjects?.Contains(id, StringComparer.Ordinal) ?? false;
+    public bool HasProject(string id) =>
+        (CompletedProjectIds != null && CompletedProjectIds.Contains(id, StringComparer.Ordinal))
+        || (CompletedProjects != null && CompletedProjects.Contains(id, StringComparer.Ordinal));
+    public bool IsProjectActive(string id) => ActiveProjects != null && ActiveProjects.Any(p => p.Id == id);
 }
 
 public sealed record GrandProjectSpec(
@@ -168,11 +220,13 @@ public static class GrandCampaignEngine
         CampaignSession session,
         TheaterTopology map,
         int days,
-        bool stopOnMajorEvent = false)
+        bool stopOnMajorEvent = false,
+        Func<int, int, (int Fuel, int Goods, bool MajorEvent, WorldMapState Map)>? settleOperations = null)
     {
         if (!state.Active || days <= 0) return state;
 
         var cur = state;
+        var tradeMap = session.WorldMap;
         bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
         var theater = TheaterMapEngine.EvaluateSession(session, map);
         var dip = DiplomacyEngine.EvaluateSession(session);
@@ -204,15 +258,19 @@ public static class GrandCampaignEngine
         var chronicle = new List<GrandHistoryEvent>(cur.Chronicle);
         var yearly = new List<GrandYearlyPoint>(cur.YearlyHistory);
         var triggered = new HashSet<string>(cur.TriggeredEventIds, StringComparer.Ordinal);
+        var activeProjects = new List<ActiveNationalProject>(cur.ActiveProjects ?? []);
+        var completedProjects = new HashSet<string>(cur.CompletedProjectIds ?? [], StringComparer.Ordinal);
         GrandDecisionPrompt? pendingDecision = cur.PendingDecision;
         string? customOrder = cur.CustomOrderOverride;
         int day = cur.Day;
         var date = cur.Date;
 
-        var completedProjects = new HashSet<string>(cur.CompletedProjects ?? [], StringComparer.Ordinal);
-        bool hasNwOil = completedProjects.Contains("proj_nw_oil");
-        bool hasUhvGrid = completedProjects.Contains("proj_uhv_grid");
+        var completedGrandProjects = new HashSet<string>(cur.CompletedProjects ?? [], StringComparer.Ordinal);
+        bool hasGrandNwOil = completedGrandProjects.Contains("proj_nw_oil");
+        bool hasUhvGrid = completedGrandProjects.Contains("proj_uhv_grid");
 
+        var atlas = WorldAtlas.Default;
+        int partners = WorldMapEngine.CountTradePartners(tradeMap, dip);
         for (int step = 0; step < days; step++)
         {
             if (!sandbox && date >= GrandEndDate) break;
@@ -220,6 +278,44 @@ public static class GrandCampaignEngine
             day++;
             date = date.AddDays(1);
             int eventsBefore = chronicle.Count;
+
+            // 0. Advance Active National Engineering Projects
+            for (int pi = activeProjects.Count - 1; pi >= 0; pi--)
+            {
+                var ap = activeProjects[pi];
+                int nextElapsed = ap.DaysElapsed + 1;
+                if (nextElapsed >= ap.TotalDays)
+                {
+                    activeProjects.RemoveAt(pi);
+                    completedProjects.Add(ap.Id);
+                    var def = NationalProjectCatalog.Find(ap.Id);
+                    if (ap.Id == "proj_control_line")
+                    {
+                        subProg = 100;
+                        subDone = true;
+                    }
+                    else if (ap.Id == "proj_urban_grid")
+                    {
+                        coverage = Math.Min(100, coverage + 4);
+                        emp = Math.Min(98, emp + 4);
+                        sat = Math.Min(9900, sat + 300);
+                    }
+                    AddEvent($"proj_done_{ap.Id}", $"{date.Year} 国家工程", $"《国家工程竣工：{ap.Name}》",
+                        $"历经 {ap.TotalDays} 日建设，「{ap.Name}」正式并网投产。",
+                        def?.BenefitSummary ?? "国家综合工业与保障能力获得永久提升。", false);
+                }
+                else
+                {
+                    activeProjects[pi] = ap with { DaysElapsed = nextElapsed };
+                }
+            }
+
+            bool hasCtrlProj = completedProjects.Contains("proj_control_line");
+            bool hasRailProj = completedProjects.Contains("proj_elec_rail");
+            bool hasOilProj = completedProjects.Contains("proj_nw_oil");
+            bool hasPortProj = completedProjects.Contains("proj_deep_ports");
+            bool hasUrbanProj = completedProjects.Contains("proj_urban_grid");
+            bool hasDockProj = completedProjects.Contains("proj_fleet_dock");
 
             // 1. Supply Chain & Domestic Substitution Progress (GDD 04)
             if (!subDone)
@@ -235,45 +331,65 @@ public static class GrandCampaignEngine
                 }
             }
 
-            // 2. Coupled Daily Resource Flows (East Asia 15-Zone + Diplomacy + Military + Industry)
+            // 2. Coupled Daily Resource Flows (East Asia 15-Zone + WorldMap Captures + National Projects)
+            var (overseasOil, overseasGoods, capturedForeign, controlsOverseasOil) =
+                EvaluateOverseasYield(atlas, tradeMap, esBlocked, ssBlocked, hasPortProj);
+            int worldCoalitionCount = tradeMap?.CoalitionMembers?.Length ?? 0;
+
             int coalitionPenaltyPct = coalIdx >= (int)CoalitionStage.TradeRestrictions ? 42
                 : coalIdx >= (int)CoalitionStage.CommonNote ? 16 : 0;
 
             int baseSeaImport = (ssBlocked || !theaterReachable) ? 0
                 : esBlocked ? 62   // Detour via South China Sea -> Pearl River Delta -> inland rail!
                 : 96;              // Direct Borneo -> East China Sea -> Shanghai tanker flow
+            if (hasPortProj && !ssBlocked) baseSeaImport += 28;
             int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100;
 
             // Domestic refining + Northwest/Daqing energy expansion vs progressive multi-year industrial/civil demand
             int yearsElapsed = Math.Max(0, date.Year - 1936);
-            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasNwOil ? 28 : 0);
+            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasOilProj ? 32 : 0) + (hasGrandNwOil ? 28 : 0);
 
             int yearDemandGrowth = Math.Min(91, yearsElapsed * (electricRail ? 5 : 7));
-            int baseFuelDemand = Math.Max(40, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasUhvGrid ? 16 : 0));
-            int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked ? 1 : 0;
-            int milFuel = milMobilized == 1 ? 30 : 14;
-            int milGoods = milMobilized == 1 ? 14 : 4;
+            int baseFuelDemand = Math.Max(40, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasRailProj ? 18 : 0) - (hasUhvGrid ? 16 : 0));
+            int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked || capturedForeign > 0 ? 1 : 0;
+            int garrisonFuel = capturedForeign * 6;
+            int garrisonGoods = capturedForeign * 2;
+            int milFuel = Math.Max(4, (milMobilized == 1 ? 30 : 14) + garrisonFuel - (hasDockProj ? 6 : 0));
+            int milGoods = (milMobilized == 1 ? 14 : 4) + garrisonGoods;
 
-            int fuelDelta = domesticFuel + seaFuelImport - baseFuelDemand - milFuel;
+            int fuelDelta = domesticFuel + seaFuelImport + overseasOil - baseFuelDemand - milFuel;
             fuel = Math.Clamp(fuel + fuelDelta, 0, 80000);
             bool fuelShort = fuel == 0 && fuelDelta < 0;
             if (fuelShort) shortageDays++;
 
             // Completing domestic substitution (7/d) sustains even 1942+ mobilized defense demand (4+2+1=7/d)
-            int domControlOut = subDone ? 7 : (domesticProject ? 4 : 2);
+            int domControlOut = (subDone ? 7 : (domesticProject ? 4 : 2)) + (hasCtrlProj ? 2 : 0);
             int tradeControlIn = barterProject && coalIdx < (int)CoalitionStage.TradeRestrictions && !ssBlocked ? 2 : 0;
             int controlDemand = 4 + (milMobilized == 1 ? 2 : 0) + (date.Year >= 1942 ? 1 : 0);
             int controlDelta = domControlOut + tradeControlIn - controlDemand;
             control = Math.Clamp(control + controlDelta, 0, 2000);
 
-            int goodsOut = (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3);
-            int goodsExport = Math.Min(goodsOut / 2, dip.TradePartnersCount * 5);
+            int goodsOut = (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3) + (hasCtrlProj ? 8 : 0) + overseasGoods;
+            // A partner adds demand, subject to production and domestic commitments.
+            int goodsExport = Math.Min(Math.Min(goodsOut / 2, partners * 5), Math.Max(0, goods + goodsOut - milGoods - 16));
             int goodsDelta = goodsOut - goodsExport - milGoods - 16;
             goods = Math.Clamp(goods + goodsDelta, 0, 50000);
 
+            var orders = settleOperations?.Invoke(fuel, goods) ?? default;
+            if (orders.Map != null)
+            {
+                tradeMap = orders.Map;
+                partners = WorldMapEngine.CountTradePartners(orders.Map, dip);
+            }
+            fuel -= orders.Fuel;
+            goods -= orders.Goods;
+            milFuel += orders.Fuel;
+            fuelDelta -= orders.Fuel;
+            goodsDelta -= orders.Goods;
+
             grain = Math.Clamp(grain + 22 - 18, 0, 30000);
 
-            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0);
+            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0) + (hasPortProj ? 15 : 0);
             int modernUpkeep = Math.Min(65, yearsElapsed * 5);
             int welfareSpend = (gov.Directive.EffectiveCity.PurchaseAid ? 34 : 0)
                 + (gov.Directive.EffectiveCity.JobRetraining ? 14 : 0);
@@ -281,7 +397,7 @@ public static class GrandCampaignEngine
             int treasuryDelta = taxRev - govSpend;
             treasury = Math.Clamp(treasury + treasuryDelta, 0, 999999);
 
-            lastFlow = new GrandDayFlow(fuelDelta, controlDelta, goodsDelta, treasuryDelta, milFuel, seaFuelImport, domControlOut);
+            lastFlow = new GrandDayFlow(fuelDelta, controlDelta, goodsDelta, treasuryDelta, milFuel, seaFuelImport, domControlOut, overseasOil, overseasGoods);
 
             // 3. Weekly Livelihood, Military Readiness & Diplomatic Evolution
             if (day % 7 == 0)
@@ -294,10 +410,11 @@ public static class GrandCampaignEngine
                 }
                 else
                 {
-                    int targetCov = gov.Directive.EffectiveCity.JobRetraining && gov.Directive.EffectiveCity.PurchaseAid ? 98 : 84;
+                    int targetCov = Math.Min(100, (gov.Directive.EffectiveCity.JobRetraining && gov.Directive.EffectiveCity.PurchaseAid ? 98 : 84) + (hasUrbanProj ? 6 : 0));
+                    int targetEmp = Math.Min(98, 94 + (hasUrbanProj ? 4 : 0));
                     if (coverage < targetCov) coverage = Math.Min(targetCov, coverage + 1);
-                    if (emp < 94 && gov.Directive.EffectiveCity.JobRetraining) emp = Math.Min(94, emp + 1);
-                    if (readiness < 100 && goods > 500) readiness = Math.Min(100, readiness + 2);
+                    if (emp < targetEmp && (gov.Directive.EffectiveCity.JobRetraining || hasUrbanProj)) emp = Math.Min(targetEmp, emp + 1);
+                    if (readiness < 100 && goods > 500) readiness = Math.Min(100, readiness + (hasDockProj ? 4 : 2));
 
                     int baseEqSat = coverage >= 95 ? 9550 : coverage >= 84 ? 8550 : 7200;
                     int eqSat = Math.Clamp(baseEqSat - Math.Max(0, crisis - 20) * 18 - coalIdx * 130, 2800, 9750);
@@ -318,16 +435,19 @@ public static class GrandCampaignEngine
                 }
             }
 
-            // 4. Condition-Gated Dynamic Historical Milestones (1936–1949, never hardcoded outcomes!)
+            // 4. Condition-Gated Dynamic Historical Milestones & Autonomous World AI Chronicle (1936–1949)
             EvaluateDynamicMilestones(date, day, coalIdx, esBlocked, subDone, pledgeStance, mil.TenDayWargame.HeldCount,
-                dip.TradePartnersCount, triggered, customOrder, ref worldOrder, AddEvent);
+                partners, triggered, customOrder, ref worldOrder, AddEvent);
+            bool majorChronicleAdded = chronicle.Count > eventsBefore;
+            EvaluateWorldAiBackgroundEvents(date, coalIdx, pledgeStance, partners, capturedForeign, triggered, AddEvent);
 
             // 5. Stage 07 (S7-C) Interactive Multi-Year Crises & Autonomous 7-Nation AI Proposals
             bool newPromptArrived = false;
             if (pendingDecision == null)
             {
                 var prompt = GrandDecisionCatalog.TryGeneratePrompt(
-                    date, day, coalIdx, crisis, esBlocked, subDone, dip.TradePartnersCount, triggered);
+                    date, day, coalIdx, crisis, esBlocked, subDone, partners, triggered,
+                    capturedForeign, controlsOverseasOil, worldCoalitionCount);
                 if (prompt != null)
                 {
                     triggered.Add(prompt.Id);
@@ -343,7 +463,7 @@ public static class GrandCampaignEngine
                     date.Year, day, fuel, control, treasury, sat, coverage, coalIdx));
             }
 
-            if (stopOnMajorEvent && (chronicle.Count > eventsBefore || newPromptArrived))
+            if (stopOnMajorEvent && (orders.MajorEvent || majorChronicleAdded || newPromptArrived))
                 break;
         }
 
@@ -354,7 +474,7 @@ public static class GrandCampaignEngine
                 ? customOrder!
                 : coalIdx >= (int)CoalitionStage.TradeRestrictions
                     ? "多强武装对峙格局"
-                    : dip.TradePartnersCount >= 4 && subDone
+                    : partners >= 4 && subDone
                         ? "现代工业共同体秩序"
                         : "东亚和平多极世界";
             worldOrder = finalOrder;
@@ -394,7 +514,9 @@ public static class GrandCampaignEngine
             TriggeredEventIds: triggered.Order(StringComparer.Ordinal).ToArray(),
             PendingDecision: pendingDecision,
             CustomOrderOverride: customOrder,
-            CompletedProjects: completedProjects.Order(StringComparer.Ordinal).ToArray());
+            ActiveProjects: activeProjects.ToArray(),
+            CompletedProjectIds: completedProjects.Order(StringComparer.Ordinal).ToArray(),
+            CompletedProjects: completedGrandProjects.Order(StringComparer.Ordinal).ToArray());
 
         void AddEvent(string id, string era, string title, string cause, string impact, bool isAlert = false)
         {
@@ -443,6 +565,105 @@ public static class GrandCampaignEngine
             Chronicle = state.Chronicle.Append(entry).ToArray()
         };
         return (nextState, proj);
+    }
+
+    public static (bool Ok, GrandCampaignState NextState, string Message) StartNationalProject(
+        GrandCampaignState state, string projectId)
+    {
+        if (!state.Active)
+            return (false, state, "请先进入 1936–1949 大战略阶段后再立项国家工程。");
+        var def = NationalProjectCatalog.Find(projectId);
+        if (def == null)
+            return (false, state, $"未知国家工程编号：{projectId}");
+        if (state.HasProject(projectId))
+            return (false, state, $"「{def.Name}」已竣工投产，无需重复立项。");
+        if (state.IsProjectActive(projectId))
+            return (false, state, $"「{def.Name}」已在施工队列中。");
+        var active = state.ActiveProjects ?? [];
+        if (active.Length >= NationalProjectCatalog.MaxConcurrentProjects)
+            return (false, state, $"同时施工的国家工程已达上限（{NationalProjectCatalog.MaxConcurrentProjects}/{NationalProjectCatalog.MaxConcurrentProjects}）。");
+        if (state.Goods < def.GoodsCost)
+            return (false, state, $"工业品不足：立项「{def.Name}」需 {def.GoodsCost:N0} 件（当前 {state.Goods:N0} 件）。");
+        if (state.Treasury < def.TreasuryCost)
+            return (false, state, $"国家财政不足：立项「{def.Name}」需 {def.TreasuryCost:N0}（当前 {state.Treasury:N0}）。");
+
+        var nextActive = active.Append(new ActiveNationalProject(def.Id, def.Name, state.Day, def.DurationDays, 0)).ToArray();
+        var log = new GrandHistoryEvent(
+            state.Day, state.Date, $"{state.Date.Year} 工程立项",
+            $"《开工建设：{def.Name}》",
+            $"拨付工业品 {def.GoodsCost:N0} 件、财政 {def.TreasuryCost:N0}，预计工期 {def.DurationDays} 日。",
+            def.BenefitSummary, false);
+        var next = state with
+        {
+            Goods = state.Goods - def.GoodsCost,
+            Treasury = state.Treasury - def.TreasuryCost,
+            ActiveProjects = nextActive,
+            Chronicle = state.Chronicle.Append(log).ToArray()
+        };
+        return (true, next, $"已开工建设「{def.Name}」（工期 {def.DurationDays} 日）。");
+    }
+
+    public static (int OverseasOil, int OverseasGoods, int CapturedForeignCount, bool ControlsOverseasOil) EvaluateOverseasYield(
+        WorldAtlas atlas, WorldMapState? worldMap, bool esBlocked, bool ssBlocked, bool hasDeepPorts)
+    {
+        if (worldMap == null) return (0, 0, 0, false);
+        int oil = 0, goods = 0, foreignCount = 0;
+        bool hasOilZone = false;
+        foreach (var r in atlas.Regions)
+        {
+            if (r.OwnerCode == WorldMapEngine.PlayerNationCode) continue;
+            if (!worldMap.RegionControllers.TryGetValue(r.Id, out var ctrl) || ctrl != WorldMapEngine.PlayerNationCode)
+                continue;
+            foreignCount++;
+            bool isMaritime = r.Id is "DEI_OIL" or "PER_GULF" or "SEA_IND" or "JPN_HOME" or "AUS_DOM" or "GBR_HOME" or "USA_WEST" or "USA_EAST";
+            int seaFactorPct = !isMaritime ? 100 : ssBlocked ? 15 : esBlocked ? 65 : 100;
+            if (hasDeepPorts && seaFactorPct >= 65) seaFactorPct = Math.Min(120, seaFactorPct + 20);
+            if (r.OilYield > 0)
+            {
+                if (r.Id is "DEI_OIL" or "PER_GULF" or "SEA_IND") hasOilZone = true;
+                oil += Math.Max(1, r.OilYield * seaFactorPct / 100);
+            }
+            if (r.IndustryYield > 0)
+                goods += Math.Max(1, r.IndustryYield * seaFactorPct / 400);
+        }
+        return (oil, goods, foreignCount, hasOilZone);
+    }
+
+    private static void EvaluateWorldAiBackgroundEvents(
+        DateOnly date, int coalIdx, bool pledgeStance, int partners, int capturedForeign,
+        HashSet<string> triggered, Action<string, string, string, string, string, bool> add)
+    {
+        if (date >= new DateOnly(1936, 7, 18) && !triggered.Contains("ai_spain_1936"))
+        {
+            add("ai_spain_1936", "1936 欧洲局势", "《伊比利亚内战爆发，德意英法在西欧展开代理人博弈》",
+                "欧洲旧秩序张力持续发酵，各国军工采购向重型装备倾斜。",
+                partners >= 3 ? "英法德商团同步加大对华民用机床与钢材询单。" : "地中海航运保费上浮，外贸商船转向东亚稳定口岸。", false);
+        }
+        if (date >= new DateOnly(1938, 7, 29) && !triggered.Contains("ai_far_east_1938"))
+        {
+            string title = capturedForeign > 0
+                ? "《苏联远东军区与日本海军同步转入高度战备》"
+                : "《远东边境格局重构：苏日放弃常规陆军试探》";
+            add("ai_far_east_1938", "1938 远东动态", title,
+                capturedForeign > 0
+                    ? "我方在海外战区的军事行动引发北疆与西太列强连锁增兵。"
+                    : "现代中国坐镇东北与华北，原历史张鼓峰类边境摩擦失去触发条件。",
+                capturedForeign > 0 ? "周边军事动员压力抬升，需注意补给与换防节奏。" : "东北亚陆地边境总体平稳，工业走廊持续满产。", capturedForeign > 0);
+        }
+        if (date >= new DateOnly(1940, 6, 22) && !triggered.Contains("ai_europe_1940"))
+        {
+            bool peacefulEurope = pledgeStance && coalIdx <= (int)CoalitionStage.CommonNote && partners >= 4;
+            add("ai_europe_1940", "1940 欧陆转折",
+                peacefulEurope ? "《中欧多边经济条约签署，西欧暂时避免全面闪击战》" : "《欧陆战火重燃，西欧工业中心转入全面战时体制》",
+                peacefulEurope ? "东亚和平稳定与前期外交通报延缓了欧洲军备竞赛的失控步伐。" : "全球列强阵营分裂加速，殖民地与海上航线进入战时管制。",
+                peacefulEurope ? "欧亚贸易与工业标准对接进入窗口期。" : "海外原料价格剧烈波动，国产能源与控制件成为关键底牌。", !peacefulEurope);
+        }
+        if (date >= new DateOnly(1943, 2, 2) && !triggered.Contains("ai_global_1943"))
+        {
+            add("ai_global_1943", "1943 全球格局", "《全球技术扩散显现：多国仿制现代电气化铁路与通信网》",
+                "穿越七年后，首批与中国建交并采购成套设备的国家开始出现产业代际跃升。",
+                "世界整体工业产能抬升，国际竞争正从旧式炮舰转向能源、电网与标准体系。", false);
+        }
     }
 
     public static (GrandCampaignState NextState, GrandChoice AppliedChoice) ResolveDecision(

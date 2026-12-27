@@ -273,7 +273,7 @@ public static class DiplomacyEngine
             .OrderBy(d => d.Day)
             .ToArray();
 
-        return EvaluateCore(
+        var snap = EvaluateCore(
             evalDay,
             allDisclosures,
             includeCampaignSignals: true,
@@ -281,6 +281,76 @@ public static class DiplomacyEngine
             trust: session.World.Trust,
             crisis: session.World.Crisis,
             unauthorizedForward: null);
+
+        return extraDisclosures == null && session.WorldMap != null
+            ? MergeWorldMapIntoDiplomacy(snap, session.WorldMap)
+            : snap;
+    }
+
+    private static DiplomacySnapshot MergeWorldMapIntoDiplomacy(DiplomacySnapshot snap, WorldMapState wm)
+    {
+        bool anyWorldActivity = wm.NationRelations.Values.Any(v => v is WorldDiplomaticStatus.AtWar or WorldDiplomaticStatus.Embargoed or WorldDiplomaticStatus.TradePartner)
+            || (wm.CoalitionMembers?.Length ?? 0) > 0
+            || wm.WorldTension > 10;
+        if (!anyWorldActivity) return snap;
+
+        var atlas = WorldAtlas.Default;
+        var updated = new PowerState[snap.Powers.Length];
+        for (int i = 0; i < snap.Powers.Length; i++)
+        {
+            var p = snap.Powers[i];
+            int regionsLeft = wm.RegionControllers.Values.Count(v => v == p.Code);
+            var status = wm.NationRelations.GetValueOrDefault(p.Code, WorldDiplomaticStatus.Neutral);
+            int threat = wm.NationThreat?.GetValueOrDefault(p.Code, 0) ?? 0;
+
+            if (regionsLeft == 0 && atlas.FindNation(p.Code) != null)
+            {
+                updated[i] = p with { Risk = 0, Trade = 0, Vote = 0, Ready = false, CoalitionEligible = false, ActionLabel = "已失实控" };
+            }
+            else if (status == WorldDiplomaticStatus.AtWar)
+            {
+                var exp = p.Exposure with { A = Math.Max(p.Exposure.A, 95), M = Math.Max(p.Exposure.M, 95) };
+                updated[i] = p with { Exposure = exp, Risk = Math.Max(p.Risk, 90), Trade = 0, Vote = Math.Max(p.Vote, 85), Ready = true, CoalitionEligible = true, ActionLabel = "正式交战" };
+            }
+            else if (status == WorldDiplomaticStatus.Embargoed)
+            {
+                int r = Clip(Math.Max(p.Risk, 55 + threat / 3));
+                int t = Math.Max(0, p.Trade - 25);
+                bool inCoal = wm.CoalitionMembers?.Contains(p.Code, StringComparer.Ordinal) == true;
+                updated[i] = p with { Risk = r, Trade = t, Vote = Clip(r - t / 5), Ready = inCoal || p.Ready, CoalitionEligible = inCoal || p.CoalitionEligible, ActionLabel = inCoal ? "联防禁运" : "贸易禁运" };
+            }
+            else if (status == WorldDiplomaticStatus.TradePartner)
+            {
+                int r = Math.Max(0, p.Risk - 8);
+                int t = Clip(p.Trade + 15);
+                updated[i] = p with { Risk = r, Trade = t, Vote = Clip(r - t / 5), ActionLabel = "商谈合作" };
+            }
+            else
+            {
+                updated[i] = p;
+            }
+        }
+
+        var coalition = ComputeCoalitionStatus(snap.Day, updated, snap.Coalition.FirstThresholdDay, snap.PlannedDisclosures);
+        if (updated.Any(p => p.ActionLabel == "正式交战") && coalition.Stage < CoalitionStage.DefensePact)
+            coalition = coalition with { Stage = CoalitionStage.DefensePact, StageLabel = StageLabel(CoalitionStage.DefensePact) };
+        int anom = updated.Count(p => p.Exposure.A >= 60);
+        int ind = updated.Count(p => p.Exposure.E >= 60);
+        int mil = updated.Count(p => p.Exposure.M >= 60);
+        int fut = updated.Count(p => p.Exposure.F >= 60);
+        int partners = updated.Count(p => p.ActionLabel == "商谈合作");
+        string note = BuildQingniaoNote(updated, coalition, ind, mil, partners);
+        return snap with
+        {
+            Powers = updated,
+            Coalition = coalition,
+            ConfirmedAnomalyCount = anom,
+            ConfirmedIndustryCount = ind,
+            ConfirmedMilitaryCount = mil,
+            ConfirmedFutureCount = fut,
+            TradePartnersCount = partners,
+            AdvisorNote = note
+        };
     }
 
     /// <summary>
