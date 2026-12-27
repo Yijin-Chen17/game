@@ -284,13 +284,16 @@ public static class MilitaryEngine
         string capacityPool = "GGGAASS",
         int fuelBudget = 3600,
         int goodsBudget = 1100,
-        bool requireFirstJob = true)
+        bool requireFirstJob = true) =>
+        SolveForRoster(jobs, BuildUnitIds(capacityPool), fuelBudget, goodsBudget, requireFirstJob);
+
+    private static ScheduleSolution SolveForRoster(TheaterJob[] jobs, string[] unitList,
+        int fuelBudget = 3600, int goodsBudget = 1100, bool requireFirstJob = true)
     {
         if (jobs.Length == 0)
             return new([], 0, 0, 0, 0, new(), "当前无多线任务压力。");
 
-        var capCounts = CountChars(capacityPool);
-        var unitList = BuildUnitIds(capacityPool);
+        var capCounts = CountChars(new string(unitList.Select(id => id[0]).ToArray()));
 
         for (int k = jobs.Length; k >= 1; k--)
         {
@@ -420,8 +423,10 @@ public static class MilitaryEngine
         var dir = overrideDirective ?? session.MilitaryDirective;
         var w = session.World;
         var r = session.Scenario.Rules;
-        bool escortActive = w.Plan.Escort && w.ActiveContract != "small" && w.Day >= r.SailDay && w.Day <= w.FleetBusyThrough;
-        bool escortPlanned = w.Plan.Escort && w.ActiveContract != "small" && w.Day < r.SailDay;
+        var duty = w.FleetAt(session.StrategicDay);
+        bool escortActive = duty?.UnitId == "S1";
+        bool rescueActive = duty?.UnitId == "S2";
+        bool escortPlanned = !session.InContinuation && w.Plan.Escort && w.Plan.Contract != "small" && w.Day < r.SailDay;
 
         var formations = new StandingFormation[]
         {
@@ -434,7 +439,8 @@ public static class MilitaryEngine
                 escortActive ? $"远洋护航中（D{r.SailDay}–D{w.FleetBusyThrough}占用）" : escortPlanned ? $"已排定护航（D{r.SailDay}启航）" : "留港战备待命",
                 escortActive, 100, 100),
             new("S2", "远洋驱逐支队", MilitaryDomain.Sea, "MS", "S",
-                w.Rescued ? "近海救援归建待命" : "东海常规巡航", false, 100, 100)
+                rescueActive ? $"近海救援中（至第 {w.FleetBusyThrough} 日）" : w.Rescued ? "近海救援归建待命" : "东海常规巡航",
+                rescueActive, 100, 100)
         };
 
         if (session.WorldMap?.Formations is { Length: > 0 } liveForms)
@@ -444,7 +450,8 @@ public static class MilitaryEngine
             for (int i = 0; i < formations.Length; i++)
             {
                 if (!byId.TryGetValue(formations[i].Id, out var lf)) continue;
-                bool busy = formations[i].BusyInCampaign || !string.IsNullOrEmpty(lf.AssignedOpId);
+                bool busy = formations[i].BusyInCampaign || !string.IsNullOrEmpty(lf.AssignedOpId)
+                    || WorldMapEngine.IsDefending(session.WorldMap, lf) || lf.ReadyDay > session.StrategicDay;
                 string rName = atlas.FindRegion(lf.RegionId)?.Name ?? lf.RegionId;
                 string liveText = !string.IsNullOrEmpty(lf.AssignedOpId)
                     ? (lf.StatusLabel.Contains(rName) ? lf.StatusLabel : $"{lf.StatusLabel} · {rName}")
@@ -473,30 +480,22 @@ public static class MilitaryEngine
                 effectiveAbsent = "德";
         }
 
-        // If S1 is busy on ocean escort, S2 is the lone available sea group for multi-theater tasks.
-        string pool = escortActive ? "GGGAAS" : "GGGAASS";
-        var jobs = BuildStaggeredJobs(dir.StaggerSchedule);
-        var schedule = SolveSchedule(jobs, capacityPool: pool);
-        if (escortActive && schedule.UnitAssignments.TryGetValue("S1", out var seaTasks))
-        {
-            var remapped = new Dictionary<string, string[]>(schedule.UnitAssignments, StringComparer.Ordinal)
-            {
-                ["S1"] = ["护航"],
-                ["S2"] = seaTasks
-            };
-            schedule = schedule with { UnitAssignments = remapped };
-        }
+        // Keep actual identifiers, even when the first unit in a domain is already assigned.
+        var available = formations.Where(f => !f.BusyInCampaign &&
+            (2 * f.Org + f.Condition) / 3 >= WorldMapEngine.MinAttackReadiness).Select(f => f.Id).ToArray();
+        var schedule = SolveForRoster(BuildStaggeredJobs(dir.StaggerSchedule), available);
+        if (duty is { } mission) schedule.UnitAssignments[mission.UnitId] = [mission.Mission];
         var wargame = SimulateTenDayCampaign(dir.WargameEra, dir.RotateLandDay7, effectiveAbsent);
 
-        string briefing = escortActive
-            ? $"白虎汇报：东海航母打击群正执行远洋护航，本土海军机动槽位减至 1 支；当前预案下多线可履约 {schedule.CompletedCount}/{schedule.TotalJobs} 项、十日防线可守住 {wargame.HeldCount}/3。"
+        string briefing = available.Length < formations.Length
+            ? $"白虎汇报：{(duty is { } fleet ? $"{fleet.UnitId} 正在{fleet.Mission}，" : "")}目前 {available.Length}/{formations.Length} 支编队可用，多线任务可履约 {schedule.CompletedCount}/{schedule.TotalJobs} 项。十日兵推另按满编测算。"
             : wargame.HeldCount < 3
                 ? $"白虎警示：按当前二战后期车轮战推演，陆军连续硬顶三波会在第 9 日耗尽组织力（守住 {wargame.HeldCount}/3）。建议签发「第 7 日换防预案」或由青鸟稳住一国。"
                 : schedule.CompletedCount < schedule.TotalJobs
                     ? $"白虎汇报：单挑任何列强我军皆为压倒优势，但七国同步施压会触发海空档期重叠（仅履约 {schedule.CompletedCount}/7）；开启「外交错峰排班」即可 7/7 全胜。"
                     : $"白虎汇报：七支现代编队整备完好，错峰排班（7/7）与十日三战区防线（3/3）均已核验通过，单兵代差与全局换防双保险就位。";
 
-        return new MilitarySnapshot(w.Day, formations, dir, schedule, wargame, coalitionCodes, briefing);
+        return new MilitarySnapshot(session.StrategicDay, formations, dir, schedule, wargame, coalitionCodes, briefing);
     }
 
     private static Dictionary<char, int> CountChars(string s)

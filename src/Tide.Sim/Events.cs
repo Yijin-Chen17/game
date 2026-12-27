@@ -115,7 +115,7 @@ public static class ScenarioEvents
     /// </summary>
     public static ScenarioEvent? GetPendingDecision(CampaignSession session)
     {
-        if (session.World.Complete) return null;
+        if (session.World.Complete || session.InContinuation) return null;
         var s = session.Scenario;
         var w = session.World;
         var r = s.Rules;
@@ -288,6 +288,7 @@ public static class ScenarioEvents
             string contractId = w.ActiveContract ?? w.Plan.Contract;
             bool isSmall = contractId == "small";
             bool hasFuel = portFree >= fee;
+            bool ready = WorldMapEngine.CanDispatchFleet(session.WorldMap, "S1", r.SailDay);
             var arrival = w.ExpectedArrival ?? s.Deal(contractId).Arrival;
             string contractTitle = contractId switch { "port" => "海外油港扩建", "rail" => "国内铁路电气化", _ => "快速小单" };
 
@@ -305,10 +306,10 @@ public static class ScenarioEvents
                         $"到港货量升至 {r.EscortCargo:N0} 份   ·   舰队占用至 {arrival:M月d日}晚",
                         $"预览：上海港扣油 {fee:N0} 份   ·   预计到货 {r.EscortCargo:N0} 份",
                         CommandEnvelope.Escort(DraftId(1), true, "派舰队护航油船"),
-                        Enabled: !isSmall && hasFuel,
-                        DisabledReason: isSmall ? "快速小单固定留港，不配护航" : !hasFuel ? $"可调拨油 {portFree:N0} 不足护航费 {fee:N0}" : null),
-                    new("stay", "舰队留港待命", "批准舰队留港",
-                        $"零护航耗油   ·   到港货量 {r.RegularCargo:N0} 份   ·   保留近海救援机动能力",
+                        Enabled: !isSmall && hasFuel && ready,
+                        DisabledReason: isSmall ? "快速小单固定留港，不配护航" : !ready ? "S1 正在作战或整备，无法护航" : !hasFuel ? $"可调拨油 {portFree:N0} 不足护航费 {fee:N0}" : null),
+                    new("stay", ready ? "舰队留港待命" : "油船常规启航", "批准常规海运",
+                        $"零护航耗油   ·   到港货量 {r.RegularCargo:N0} 份",
                         $"预览：保留 {fee:N0} 份港油   ·   预计到货 {r.RegularCargo:N0} 份",
                         CommandEnvelope.Escort(DraftId(2), false, "舰队留港待命"))
                 ],
@@ -317,7 +318,8 @@ public static class ScenarioEvents
 
         if (targetDay == r.RescueDay)
         {
-            bool fleetBusy = r.RescueDay <= w.FleetBusyThrough;
+            bool onEscort = r.RescueDay <= w.FleetBusyThrough;
+            bool fleetBusy = onEscort || !WorldMapEngine.CanDispatchFleet(session.WorldMap, "S2", r.RescueDay);
             DateOnly returnDate = s.Start.AddDays(Math.Max(0, w.FleetBusyThrough - 1));
             return new ScenarioEvent(
                 "evt_rescue", r.RescueDay, date,
@@ -326,9 +328,10 @@ public static class ScenarioEvents
                 "近海客轮遇险求援",
                 "一艘满载旅客与侨民的客轮在近海浓雾中主机失灵并进水，发出紧急求救信号。海况恶化，须立刻决定搜救力量。",
                 3, "白虎", "国防事务主管",
-                fleetBusy
+                onEscort
                     ? $"硬冲突提示：主力舰队正在执行 SEA-01 护航任务，预计 {returnDate:M月d日}晚（第 {w.FleetBusyThrough} 日）方能返港，今日无法抽调。只能改派民船接力。"
-                    : "主力舰队目前在港待命，可立即出动全速救援，预计后天晚间返港，所需油料已纳入常规预算，可显著提振全国民心。",
+                    : fleetBusy ? "S2 远洋驱逐支队正在作战或整备，无法出动。请组织民船接力施救。"
+                    : "远洋驱逐支队目前待命，可立即出动全速救援，预计后天晚间返港，所需油料已纳入常规预算，可显著提振全国民心。",
                 EventArtKind.Port,
                 [
                     new("navy", "派遣待命舰队火速救援", "下达舰队救援令",
@@ -336,7 +339,7 @@ public static class ScenarioEvents
                         $"预览：民生满意度 {w.Satisfaction:F2} → {Math.Min(100m, w.Satisfaction + 2m):F2}",
                         CommandEnvelope.Rescue(DraftId(1), true, "舰队近海救援"),
                         Enabled: !fleetBusy,
-                        DisabledReason: fleetBusy ? $"舰队护航占用中（至第 {w.FleetBusyThrough} 日返港）" : null),
+                        DisabledReason: onEscort ? $"舰队护航占用中（至第 {w.FleetBusyThrough} 日返港）" : fleetBusy ? "S2 无法出动" : null),
                     new("civil", "组织近海民船接力施救", "启动民船接力",
                         "稳妥接回全部旅客   ·   不占用主力舰队档期   ·   满意度不变",
                         $"预览：民生满意度维持 {w.Satisfaction:F2}",
@@ -428,10 +431,11 @@ public static class ScenarioEvents
 
         if (w.Day >= r.SailDay && w.ActiveContract != null)
         {
-            int cargo = w.Plan.Escort && w.ActiveContract != "small" ? r.EscortCargo : r.RegularCargo;
-            string eDesc = w.Plan.Escort && w.ActiveContract != "small"
+            bool escorted = w.FleetBusyThrough > 0 && !w.Rescued;
+            int cargo = escorted ? r.EscortCargo : r.RegularCargo;
+            string eDesc = escorted
                 ? $"舰队出航护航 SEA-01（货量 {cargo:N0} 份，舰队占用至第 {w.FleetBusyThrough} 日）"
-                : $"舰队留港待命，常规海运启航（货量 {cargo:N0} 份）";
+                : $"未派护航，常规海运启航（货量 {cargo:N0} 份）";
             list.Add(new(r.SailDay, D(r.SailDay), "国防", "油船启航", eDesc, RetryCheckpointDay: r.SailDay - 1));
         }
 

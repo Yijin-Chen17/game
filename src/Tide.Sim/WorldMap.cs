@@ -186,7 +186,8 @@ public sealed record ActiveWorldOperation(
     bool IsPlayerAttack,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int SupplyDelayDays = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PlannedAttackerLoss = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PlannedDefenderLoss = 0)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PlannedDefenderLoss = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int LaunchReadiness = 0)
 {
     public int DaysRemaining => Math.Max(0, TotalDays - DaysElapsed);
     public int ProgressPct => TotalDays <= 0 ? 100 : Math.Clamp(DaysElapsed * 100 / TotalDays, 0, 100);
@@ -221,7 +222,11 @@ public sealed record WorldOperationEstimate(
     int EstDefenderLoss,
     WorldSupplyCost Supply = default,
     int AttackPower = 0,
-    int DefensePower = 0);
+    int DefensePower = 0,
+    string GroundId = "",
+    string SupportId = "",
+    string? BlockedReason = null,
+    int LaunchReadiness = 0);
 
 public readonly record struct WorldSupplyCost(int Fuel, int Goods)
 {
@@ -250,7 +255,8 @@ public sealed record WorldFormation(
     int Org = 100,
     int Condition = 100,
     string? AssignedOpId = null,
-    string StatusLabel = "战备待命");
+    string StatusLabel = "战备待命",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ReadyDay = 0);
 
 public sealed record WorldMapState(
     Dictionary<string, string> RegionControllers,
@@ -273,7 +279,16 @@ public sealed record WorldMapState(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     Dictionary<string, int>? InterventionDays = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    WorldFormation[]? Formations = null);
+    WorldFormation[]? Formations = null)
+{
+    // Derived from the campaign ledger on load. Grand-campaign days can outlive that ledger.
+    [JsonIgnore] public FleetDuty? Fleet { get; init; }
+}
+
+public readonly record struct FleetDuty(string UnitId, int ThroughDay)
+{
+    public string Mission => UnitId == "S1" ? "远洋护航" : "近海救援";
+}
 
 public sealed record WorldActionResult(
     bool Success,
@@ -370,6 +385,62 @@ public static class WorldMapEngine
     public static WorldFormation[] GetFormations(WorldMapState state) =>
         state.Formations is { Length: > 0 } f ? f : DefaultFormations();
 
+    public const int RedeployDays = 2;
+    public const int RedeployOrgCost = 20;
+    public const int MinAttackReadiness = 45;
+
+    public static int Readiness(WorldFormation f) => (2 * f.Org + f.Condition) / 3;
+
+    public static bool CanDispatchFleet(WorldMapState? map, string id, int day)
+    {
+        if (map == null) return true;
+        var f = GetFormations(map).FirstOrDefault(u => u.Id == id);
+        return f != null && f.AssignedOpId == null && !IsDefending(map, f) && f.ReadyDay <= day &&
+            Readiness(f) >= MinAttackReadiness && !(map.Fleet is { } duty && duty.UnitId == id && duty.ThroughDay >= day);
+    }
+
+    public static bool IsDefending(WorldMapState state, WorldFormation f) =>
+        state.Fleet?.UnitId != f.Id &&
+        FindActiveOperationForRegion(state, f.RegionId) is { IsPlayerAttack: false } op &&
+        (f.AssignedOpId == null || f.AssignedOpId == op.Id);
+
+    public static bool IsStationed(WorldMapState state, WorldFormation f, string regionId) =>
+        state.Fleet?.UnitId != f.Id && f.RegionId == regionId && (f.AssignedOpId == null || IsDefending(state, f));
+
+    public static string? TransferBlock(WorldMapState state, WorldFormation f, WorldRegionDef destination)
+    {
+        if (state.Fleet is { } duty && duty.UnitId == f.Id) return $"{duty.Mission}至第{duty.ThroughDay}日";
+        if (IsDefending(state, f)) return "正在防守";
+        if (f.AssignedOpId != null) return "进攻任务中";
+        if (f.RegionId == destination.Id) return "已驻本区";
+        if (f.ReadyDay > state.CurrentDay) return $"整备剩 {f.ReadyDay - state.CurrentDay} 日";
+        if (f.Domain == MilitaryDomain.Sea && !destination.IsCoastal) return "海军需沿海基地";
+        if (f.Org < RedeployOrgCost) return "组织度不足";
+        return null;
+    }
+
+    // The national reserve is spread across fronts. Only idle local units reinforce it.
+    public static int GarrisonPower(WorldAtlas atlas, WorldMapState state, string regionId)
+    {
+        if (GetRegionController(atlas, state, regionId) != PlayerNationCode) return 0;
+        int reserve = FrontPower(atlas, state, state.NationStrength[PlayerNationCode],
+            GetPlayerActiveOperations(state).Length, true);
+        int percent = 60;
+        foreach (var f in GetFormations(state))
+        {
+            if (!IsStationed(state, f, regionId)) continue;
+            int weight = f.Domain switch { MilitaryDomain.Ground => 36, MilitaryDomain.Air => 21, _ => 16 };
+            percent += weight * Readiness(f) / 100;
+        }
+        return reserve * Math.Min(140, percent) / 100;
+    }
+
+    private static WorldFormation? SelectAssaultUnit(WorldMapState state, string origin, MilitaryDomain domain) =>
+        GetFormations(state).Where(f => f.Domain == domain && state.Fleet?.UnitId != f.Id && f.AssignedOpId == null &&
+                f.ReadyDay <= state.CurrentDay && !IsDefending(state, f) && Readiness(f) >= MinAttackReadiness)
+            .OrderByDescending(f => Readiness(f) + (f.RegionId == origin ? 15 : 0))
+            .ThenBy(f => f.Id, StringComparer.Ordinal).FirstOrDefault();
+
     public static WorldActionResult RedeployFormation(WorldAtlas atlas, WorldMapState state, string formationId, string targetRegionId)
     {
         var region = atlas.FindRegion(targetRegionId);
@@ -381,13 +452,16 @@ public static class WorldMapEngine
         int idx = Array.FindIndex(list, f => f.Id == formationId);
         if (idx < 0) return Fail(state, $"未知编队编号：{formationId}");
         var f = list[idx];
-        if (!string.IsNullOrEmpty(f.AssignedOpId))
-            return Fail(state, $"{f.Name} 正在执行作战任务，无法临阵调防。");
-        if (f.Domain == MilitaryDomain.Sea && !region.IsCoastal)
-            return Fail(state, $"{f.Name} 为海军编队，只能部署至临海港口政区。");
-
-        list[idx] = f with { RegionId = targetRegionId, StatusLabel = $"驻防 · {region.Name}" };
-        string msg = $"{f.Name}（{f.Id}）已调防至 {region.Name}。";
+        if (TransferBlock(state, f, region) is { } block)
+            return Fail(state, $"{f.Name}无法调动，{block}。");
+        var defense = FindActiveOperationForRegion(state, targetRegionId);
+        list[idx] = f with
+        {
+            RegionId = targetRegionId, AssignedOpId = defense?.Id,
+            StatusLabel = defense != null ? $"防守 · {region.Name}" : $"调防整备 · {region.Name}",
+            Org = f.Org - RedeployOrgCost, ReadyDay = state.CurrentDay + RedeployDays
+        };
+        string msg = $"{f.Name}已进驻{region.Name}，组织度 −{RedeployOrgCost}，第 {list[idx].ReadyDay} 日可再调动。";
         var log = new WorldOperationLog(state.CurrentDay, PlayerNationCode, PlayerNationCode, targetRegionId, "编队调防", msg, false);
         var next = state with { Formations = list, RecentOps = AppendLog(state.RecentOps, log) };
         return new WorldActionResult(true, next, msg, log);
@@ -545,6 +619,22 @@ public static class WorldMapEngine
     private static int DefensePower(WorldRegionDef target, int strength) =>
         strength * (90 + target.StrategicValue * 3) / 100;
 
+    public static (int Ours, int Enemy) FrontlineBalance(WorldAtlas atlas, WorldMapState state, ActiveWorldOperation op)
+    {
+        if (!op.IsPlayerAttack)
+            return (GarrisonPower(atlas, state, op.TargetRegionId), state.NationStrength[op.AttackerCode]);
+        return AssaultBalance(atlas, state, op, state.NationStrength[PlayerNationCode], state.NationStrength[op.DefenderCode]);
+    }
+
+    private static (int Attack, int Defense) AssaultBalance(WorldAtlas atlas, WorldMapState state,
+        ActiveWorldOperation op, int ownStrength, int enemyStrength)
+    {
+        // Use launch readiness for this battle. Accumulated wear affects the next deployment.
+        int readiness = op.LaunchReadiness > 0 ? op.LaunchReadiness : 100;
+        int attack = FrontPower(atlas, state, ownStrength, GetPlayerActiveOperations(state).Length, false) * readiness / 100;
+        return (attack, DefensePower(atlas.Region(op.TargetRegionId), enemyStrength));
+    }
+
     public static WorldOperationEstimate EstimateOperationPlan(WorldAtlas atlas, WorldMapState state, string regionId)
     {
         var region = atlas.FindRegion(regionId);
@@ -605,12 +695,19 @@ public static class WorldMapEngine
         if (IsInCoalition(state, controllerCode)) totalDays += 1;
         totalDays = Math.Clamp(totalDays, 5, 14);
 
-        int attack = FrontPower(atlas, state, chnPower, GetPlayerActiveOperations(state).Length + 1, false);
+        bool byLand = region.LandNeighbors.Contains(originId);
+        var ground = SelectAssaultUnit(state, originId, MilitaryDomain.Ground);
+        var support = SelectAssaultUnit(state, originId, byLand ? MilitaryDomain.Air : MilitaryDomain.Sea);
+        string? blocked = ground == null ? "缺少可出击的陆军" :
+            support == null ? (byLand ? "缺少可出击的空军" : "缺少可出击的海军") : null;
+        int share = FrontPower(atlas, state, chnPower, GetPlayerActiveOperations(state).Length + 1, false);
+        int readiness = ground != null && support != null ? (Readiness(ground) + Readiness(support)) / 2 : 0;
+        int attack = share * readiness / 100;
         int defense = DefensePower(region, defPower);
         int chnLoss = Math.Min(chnPower, defense * totalDays / Math.Max(24, attack / 2));
         int defLoss = Math.Min(defPower, attack * totalDays / (24 + 4 * defenderRegions));
         return new(true, originId, assaultMode, totalDays, chnLoss, defLoss,
-            WorldSupplyCost.For(region, originId), attack, defense);
+            WorldSupplyCost.For(region, originId), attack, defense, ground?.Id ?? "", support?.Id ?? "", blocked, readiness);
     }
 
     public static string[] GetStrikeableRegionIds(WorldAtlas atlas, WorldMapState state, string? targetNationCode = null)
@@ -720,9 +817,10 @@ public static class WorldMapEngine
     }
 
     internal static WorldDayAdvanceResult AdvanceOneDay(WorldAtlas atlas, WorldMapState state,
-        Func<ActiveWorldOperation, WorldSupplyCost, bool>? supply = null)
+        Func<ActiveWorldOperation, WorldSupplyCost, bool>? supply = null, bool hasDock = false)
     {
         int day = state.CurrentDay + 1;
+        if (state.Fleet is { } duty && day > duty.ThroughDay) state = state with { Fleet = null };
         var controllers = Clone(state.RegionControllers);
         var relations = Clone(state.NationRelations);
         var opinions = Clone(state.NationOpinions);
@@ -819,8 +917,8 @@ public static class WorldMapEngine
                     if (formations[fi].AssignedOpId != op.Id) continue;
                     formations[fi] = formations[fi] with
                     {
-                        Org = Math.Max(30, formations[fi].Org - 3),
-                        Condition = Math.Max(55, formations[fi].Condition - 1)
+                        Org = Math.Max(0, formations[fi].Org - 3),
+                        Condition = Math.Max(0, formations[fi].Condition - 1)
                     };
                 }
                 int totalAtkLoss = op.AttackerLossSoFar + dayAtkLoss;
@@ -830,8 +928,7 @@ public static class WorldMapEngine
 
                 if (elapsed >= op.TotalDays)
                 {
-                    int attack = FrontPower(atlas, state, newChnPow, ops.Count(o => o.IsPlayerAttack), false);
-                    int defense = DefensePower(region, newDefPow);
+                    var (attack, defense) = AssaultBalance(atlas, state, op, newChnPow, newDefPow);
                     bool playerWon = attack > defense;
                     logList = [.. logList, $"决战兵力 · 我方 {attack} / 守军 {defense}"];
                     var battleReactions = new List<WorldReactionEvent>();
@@ -924,7 +1021,16 @@ public static class WorldMapEngine
                 // Enemy counter-attack against a CHN-occupied region
                 int chnPow = strength[PlayerNationCode];
                 int atkPow = strength[op.AttackerCode];
-                int garrison = FrontPower(atlas, state, chnPow, ops.Count(o => o.IsPlayerAttack), true);
+                int garrison = GarrisonPower(atlas, state, region.Id);
+                for (int i = 0; i < formations.Length; i++)
+                {
+                    var unit = formations[i];
+                    if (!IsStationed(state, unit, region.Id)) continue;
+                    formations[i] = unit with
+                    {
+                        Org = Math.Max(0, unit.Org - 2), Condition = Math.Max(0, unit.Condition - 1)
+                    };
+                }
                 int dayEnemyLoss = Math.Min(atkPow, garrison / 24);
                 int dayChnLoss = Math.Min(chnPow, atkPow / 28);
                 int newAtkPow = atkPow - dayEnemyLoss;
@@ -1194,7 +1300,7 @@ public static class WorldMapEngine
             ActiveOperations = nextOps.ToArray(),
             BattleReports = battleReports,
             RecentReactions = recentReactions,
-            Formations = UpdateIdleFormations(atlas, formations, controllers, nextOps)
+            Formations = UpdateIdleFormations(atlas, state, formations, controllers, nextOps, hasDock ? 2 : 1)
         };
 
         return new WorldDayAdvanceResult(nextState, completedBattles.ToArray(), newReactions.ToArray(), newLogs.ToArray()) { Ticks = ticks.ToArray() };
@@ -1450,6 +1556,8 @@ public static class WorldMapEngine
             return Fail(state, $"同时进攻战线已达上限（{MaxConcurrentPlayerOps}/{MaxConcurrentPlayerOps}），请先完成或中止一条现有战役。");
 
         var est = EstimateOperationPlan(atlas, state, region.Id);
+        if (est.BlockedReason != null)
+            return Fail(state, $"{est.BlockedReason}。需空闲、完成调防且战备达到 {MinAttackReadiness}%。");
         if (est.Reachable && est.AttackPower <= 0)
             return Fail(state, "可投入兵力不足，请先休整。");
         if (!est.Reachable)
@@ -1474,7 +1582,7 @@ public static class WorldMapEngine
             day, est.TotalDays, 0, 0, 0,
             phase0,
             [$"第{day}日 · 自{originName}发起「{est.AssaultMode}」（预计历时 {est.TotalDays} 日）"],
-            IsPlayerAttack: true, PlannedAttackerLoss: est.EstAttackerLoss, PlannedDefenderLoss: est.EstDefenderLoss);
+            IsPlayerAttack: true, PlannedAttackerLoss: est.EstAttackerLoss, PlannedDefenderLoss: est.EstDefenderLoss, LaunchReadiness: est.LaunchReadiness);
 
         var nextOps = existingOps.Append(op).ToArray();
         var reactions = EvaluateThirdPartyReactions(
@@ -1486,21 +1594,17 @@ public static class WorldMapEngine
             recentReactions = AppendBounded(recentReactions, rx, MaxRecentReactions);
 
         var formations = GetFormations(state).ToArray();
-        bool isAmphib = est.AssaultMode.Contains("两栖");
-        var committed = new List<string>();
-        void AssignOne(MilitaryDomain domain, string label)
+        for (int i = 0; i < formations.Length; i++)
         {
-            int idx = Array.FindIndex(formations, f => f.Domain == domain && string.IsNullOrEmpty(f.AssignedOpId));
-            if (idx >= 0)
+            var unit = formations[i];
+            if (unit.Id != est.GroundId && unit.Id != est.SupportId) continue;
+            string duty = unit.Domain switch
             {
-                formations[idx] = formations[idx] with { AssignedOpId = opId, StatusLabel = label };
-                committed.Add(formations[idx].Id);
-            }
+                MilitaryDomain.Ground => "突击", MilitaryDomain.Sea => "两栖护航", _ => "制空掩护"
+            };
+            formations[i] = unit with { AssignedOpId = opId, RegionId = est.OriginRegionId, StatusLabel = $"{duty} · {region.Name}" };
         }
-        AssignOne(MilitaryDomain.Ground, $"突击 · {region.Name}");
-        AssignOne(isAmphib ? MilitaryDomain.Sea : MilitaryDomain.Air, isAmphib ? $"两栖护航 · {region.Name}" : $"制空掩护 · {region.Name}");
-        string formTag = committed.Count > 0 ? $"（投入编队：{string.Join("+", committed)}）" : "";
-
+        string formTag = $"（投入编队：{est.GroundId}+{est.SupportId}）";
         string summary = $"【发起进攻】已自 {originName} 对 {region.Name}（{defender.Name}）展开「{est.AssaultMode}」{formTag}，预计激战 {est.TotalDays} 日（补给充足时第 {day + est.TotalDays} 日决战，每日燃油 {est.Supply.Fuel}、工业品 {est.Supply.Goods}）。请推进时间查看战况。";
         var log = new WorldOperationLog(day, PlayerNationCode, controllerCode, region.Id, "发起进攻", summary, true);
 
@@ -1637,6 +1741,7 @@ public static class WorldMapEngine
             InterventionDays = notices,
             CoalitionMembers = GetCoalitionMembers(state).Where(c => c != nation.Code).ToArray(),
             ActiveOperations = nextOps,
+            Formations = UpdateIdleFormations(atlas, state, GetFormations(state).ToArray(), controllers, nextOps, 0),
             RecentReactions = recentReactions
         };
         return new WorldActionResult(true, next, summary, log, reactions.ToArray());
@@ -1689,11 +1794,12 @@ public static class WorldMapEngine
 
         string summary = $"自 {region.Name} 主动撤军并将行政控制权归还 {owner.Name}：双边关系大幅改善至 {newOp:+#;-#;0}，全球紧张度降至 {tension}。";
         var log = new WorldOperationLog(day, PlayerNationCode, owner.Code, region.Id, "撤军归还", summary, false);
+        var remaining = GetActiveOperations(state).Where(o => o.OriginRegionId != region.Id && o.TargetRegionId != region.Id).ToArray();
         var next = state with
         {
             RegionControllers = controllers,
-            ActiveOperations = GetActiveOperations(state)
-                .Where(o => o.OriginRegionId != region.Id && o.TargetRegionId != region.Id).ToArray(),
+            ActiveOperations = remaining,
+            Formations = UpdateIdleFormations(atlas, state, GetFormations(state).ToArray(), controllers, remaining, 0),
             NationOpinions = opinions,
             NationThreat = threat,
             NationReactionNotes = notes,
@@ -1957,28 +2063,27 @@ public static class WorldMapEngine
     }
 
     private static WorldFormation[] UpdateIdleFormations(
-        WorldAtlas atlas, WorldFormation[] formations, Dictionary<string, string> controllers, List<ActiveWorldOperation> activeOps)
+        WorldAtlas atlas, WorldMapState start, WorldFormation[] formations, Dictionary<string, string> controllers,
+        IReadOnlyCollection<ActiveWorldOperation> activeOps, int recovery)
     {
         var activeIds = activeOps.Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
+        var initial = GetFormations(start);
         for (int i = 0; i < formations.Length; i++)
         {
             var f = formations[i];
-            bool stillBusy = !string.IsNullOrEmpty(f.AssignedOpId) && activeIds.Contains(f.AssignedOpId);
+            if (f.AssignedOpId != null && activeIds.Contains(f.AssignedOpId)) continue;
             string reg = controllers.GetValueOrDefault(f.RegionId) == PlayerNationCode ? f.RegionId : "CHN_EAST";
-            if (!stillBusy)
+            bool atSea = start.Fleet?.UnitId == f.Id;
+            var defense = atSea ? null : activeOps.FirstOrDefault(op => !op.IsPlayerAttack && op.TargetRegionId == reg);
+            int rest = !atSea && initial[i].AssignedOpId == null && !IsDefending(start, initial[i]) ? recovery : 0;
+            int org = Math.Min(100, f.Org + 6 * rest);
+            int condition = Math.Min(100, f.Condition + 3 * rest);
+            string status = defense != null ? "防守" : org < 100 || condition < 100 ? "整备恢复" : "战备待命";
+            formations[i] = f with
             {
-                int nextOrg = Math.Min(100, f.Org + 6);
-                int nextCond = Math.Min(100, f.Condition + 3);
-                string rName = atlas.FindRegion(reg)?.Name ?? reg;
-                formations[i] = f with
-                {
-                    RegionId = reg,
-                    AssignedOpId = null,
-                    Org = nextOrg,
-                    Condition = nextCond,
-                    StatusLabel = nextOrg < 95 || nextCond < 95 ? $"整备恢复 · {rName}" : $"战备待命 · {rName}"
-                };
-            }
+                RegionId = reg, AssignedOpId = defense?.Id, Org = org, Condition = condition,
+                StatusLabel = $"{status} · {atlas.Region(reg).Name}"
+            };
         }
         return formations;
     }

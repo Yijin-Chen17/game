@@ -55,9 +55,9 @@ public static class NationalProjectCatalog
         new("proj_deep_ports", "深水枢纽港群扩建", "海运外贸",
             "海运原油与海外回运吞吐 +28/日 · 港务财政 +15/日", 1000, 4500, 100, 2),
         new("proj_urban_grid", "百城电网与民生转岗工程", "社会民生",
-            "民生覆盖上限 +6% · 就业 +6% · 竣工满意度 +3.0", 800, 5000, 90, 4),
+            "民生覆盖目标 +6% · 就业目标 +4% · 竣工满意度 +3.0", 800, 5000, 90, 4),
         new("proj_fleet_dock", "现代海空编队综合修造坞", "国防保障",
-            "前线编队整备恢复速度翻倍 · 军费耗油 −6/日", 1300, 5000, 110, 3)
+            "空闲编队整备恢复翻倍 · 军费耗油 −6/日", 1300, 5000, 110, 3)
     ];
 
     public static NationalProjectDef? Find(string id) =>
@@ -107,6 +107,7 @@ public sealed record GrandCampaignState(
 {
     public double Satisfaction => SatisfactionPermille / 100.0;
     public bool Reached1949End => Date >= new DateOnly(1949, 12, 31);
+    public int CountBuiltNationalProjects() => NationalProjectCatalog.All.Count(def => HasProject(def.Id));
     public bool HasProject(string id) =>
         (CompletedProjectIds != null && CompletedProjectIds.Contains(id, StringComparer.Ordinal))
         || (CompletedProjects != null && CompletedProjects.Contains(id, StringComparer.Ordinal));
@@ -221,9 +222,9 @@ public static class GrandCampaignEngine
         TheaterTopology map,
         int days,
         bool stopOnMajorEvent = false,
-        Func<int, int, (int Fuel, int Goods, bool MajorEvent, WorldMapState Map)>? settleOperations = null)
+        Func<int, int, bool, (int Fuel, int Goods, bool MajorEvent, WorldMapState Map)>? settleOperations = null, bool pauseForDecision = false)
     {
-        if (!state.Active || days <= 0) return state;
+        if (!state.Active || days <= 0 || (pauseForDecision && state.PendingDecision != null)) return state;
 
         var cur = state;
         var tradeMap = session.WorldMap;
@@ -342,12 +343,12 @@ public static class GrandCampaignEngine
             int baseSeaImport = (ssBlocked || !theaterReachable) ? 0
                 : esBlocked ? 62   // Detour via South China Sea -> Pearl River Delta -> inland rail!
                 : 96;              // Direct Borneo -> East China Sea -> Shanghai tanker flow
-            if (hasPortProj && !ssBlocked) baseSeaImport += 28;
+            if (hasPortProj && baseSeaImport > 0) baseSeaImport += 28;
             int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100;
 
             // Domestic refining + Northwest/Daqing energy expansion vs progressive multi-year industrial/civil demand
             int yearsElapsed = Math.Max(0, date.Year - 1936);
-            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasOilProj ? 32 : 0) + (hasGrandNwOil ? 28 : 0);
+            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasOilProj ? 32 : hasGrandNwOil ? 28 : 0);
 
             int yearDemandGrowth = Math.Min(91, yearsElapsed * (electricRail ? 5 : 7));
             int baseFuelDemand = Math.Max(40, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasRailProj ? 18 : 0) - (hasUhvGrid ? 16 : 0));
@@ -375,7 +376,7 @@ public static class GrandCampaignEngine
             int goodsDelta = goodsOut - goodsExport - milGoods - 16;
             goods = Math.Clamp(goods + goodsDelta, 0, 50000);
 
-            var orders = settleOperations?.Invoke(fuel, goods) ?? default;
+            var orders = settleOperations?.Invoke(fuel, goods, hasDockProj) ?? default;
             if (orders.Map != null)
             {
                 tradeMap = orders.Map;
@@ -463,7 +464,8 @@ public static class GrandCampaignEngine
                     date.Year, day, fuel, control, treasury, sat, coverage, coalIdx));
             }
 
-            if (stopOnMajorEvent && (orders.MajorEvent || majorChronicleAdded || newPromptArrived))
+            if ((pauseForDecision && newPromptArrived) ||
+                (stopOnMajorEvent && (orders.MajorEvent || majorChronicleAdded || newPromptArrived)))
                 break;
         }
 
@@ -529,7 +531,9 @@ public static class GrandCampaignEngine
     {
         var proj = GrandProjectCatalog.Find(projectId);
         var done = new HashSet<string>(state.CompletedProjects ?? [], StringComparer.Ordinal);
-        if (done.Contains(proj.Id))
+        if (state.IsProjectActive(proj.Id))
+            throw new InvalidOperationException($"工程《{proj.Title}》已在施工中。");
+        if (state.HasProject(proj.Id))
             throw new InvalidOperationException($"国家工程《{proj.Title}》已建成投产，无需重复建设。");
         if (state.Treasury < proj.TreasuryCost)
             throw new InvalidOperationException($"财政不足（需 {proj.TreasuryCost:N0}，现存 {state.Treasury:N0}）。");

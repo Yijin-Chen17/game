@@ -11,6 +11,14 @@ public sealed partial class TutorialOverlay : Control
     private readonly WorldAtlas atlas;
     private readonly WorldMapCanvas map;
     private readonly WorldOrders orders;
+    private readonly FormationDeploymentView deployment;
+    private readonly Button skipDays;
+    public bool CloseDeployment()
+    {
+        if (!deployment.Visible) return false;
+        deployment.Close();
+        return true;
+    }
     private readonly Label stepLabel, heading, instruction, report, country, goal;
     private readonly Button exit, finish, advance;
     private readonly Control contracts;
@@ -28,6 +36,7 @@ public sealed partial class TutorialOverlay : Control
         ("先建立贸易关系", "点「商贸协定」，查看好感变化，再点「确认签约」。要让油船到港，还得安排燃油合同。", "trade"),
         ("试一次宣战", "签约后再宣战会撕毁协定，额外增加紧张度。先看哪些国家会反对，再确认宣战。", "declare_war"),
         ("下达进攻命令", "点「进攻」，比较前线兵力和补给。燃油、工业品与国内共用，连续断供 3 日会撤退。", "strike_region"),
+        ("增援新占领区", "点「调防增援」，选一支空闲编队。先看原驻地会少多少守军，再确认调动。正式战局也能按 G 选择部队和目的地。", "deploy"),
         ("谈判停战条件", "点「停战谈判」。停战会设立 15 日休战期，可选保留或撤军换好感与降低紧张度。", "peace"),
         ("为春耕买油", "正式战局里点「燃油合同」或按 C。这里先试一组方案，比较到货与护航对交通和春耕的影响。", "fuel")
     ];
@@ -70,6 +79,23 @@ public sealed partial class TutorialOverlay : Control
         goal = ThemeTokens.MakeLabel(contracts, "", 0, 166, 308, 64, 14, ThemeTokens.GoldBright, font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
         advance = ThemeTokens.MakeButton(panel, "", 22, 447, 302, 44, 16, font, AdvancePractice, primary: true);
+        skipDays = ThemeTokens.MakeButton(panel, "推进至决战", 178, 447, 146, 44, 15, font, () =>
+        {
+            for (int i = 0; i < 20 && waiting; i++) AdvancePractice();
+        });
+        deployment = new FormationDeploymentView(font, atlas);
+        AddChild(deployment);
+        orders.DeploymentRequested += id => deployment.Open(state, id);
+        deployment.Confirmed += (unit, id) =>
+        {
+            int before = WorldMapEngine.GarrisonPower(atlas, state, id);
+            var receipt = practice.RedeployFormation(atlas, unit, id);
+            if (receipt.Status == ReceiptStatus.Rejected) { report.Text = receipt.Message; return; }
+            state = practice.WorldMap!;
+            report.Text = $"{unit} 已抵达，驻防兵力从 {before} 增至 {WorldMapEngine.GarrisonPower(atlas, state, id)}。若谈判时选择撤军，驻军会一同撤回。";
+            step++;
+            Refresh();
+        };
         finish = ThemeTokens.MakeButton(this, "", 1202, 810, 348, 46, 17, font, Close, primary: true);
     }
 
@@ -84,6 +110,7 @@ public sealed partial class TutorialOverlay : Control
 
     private void Reset()
     {
+        deployment.Close();
         step = 0;
         waiting = false;
         practice = new CampaignSession(scenario, scenario.Plans[0]);
@@ -99,7 +126,7 @@ public sealed partial class TutorialOverlay : Control
     {
         if (step != 0)
         {
-            if (step < 5 && id != selected) report.Text = "本轮请继续对同一地区下令。想换目标时，点地图下方的「重新演练」。";
+            if (Lessons[step].Order != "fuel" && id != selected) report.Text = "本轮请继续对同一地区下令。想换目标时，点地图下方的「重新演练」。";
             map.BindState(state, selected, WorldMapLens.Political);
             return;
         }
@@ -119,7 +146,7 @@ public sealed partial class TutorialOverlay : Control
     internal void Act(string kind, string code, string region)
     {
         if (waiting || region != selected || code != atlas.Region(selected).OwnerCode ||
-            (kind != Lessons[step].Order && !(step == 4 && kind == "peace_withdraw"))) return;
+            (kind != Lessons[step].Order && !(Lessons[step].Order == "peace" && kind == "peace_withdraw"))) return;
         var result = practice.ApplyWorldMapAction(atlas, kind, code, region).Result;
         report.Text = result.Message;
         if (!result.Success) return;
@@ -142,7 +169,7 @@ public sealed partial class TutorialOverlay : Control
         {
             report.Text = $"{battle.Headline}。我方损失 {battle.AttackerLoss}，对方损失 {battle.DefenderLoss}。停战前，敌人仍可能反攻。";
             waiting = false;
-            step++;
+            step += battle.AttackerWon ? 1 : 2;
         }
         else if (step == 2 && tutDay >= WorldMapEngine.GetWarReadyDay(state, atlas.Region(selected).OwnerCode))
         {
@@ -177,11 +204,13 @@ public sealed partial class TutorialOverlay : Control
         heading.Text = l.Title;
         instruction.Text = l.Body;
         map.BindState(state, selected, WorldMapLens.Political);
-        contracts.Visible = step == 5;
+        contracts.Visible = l.Order == "fuel";
         goal.Text = "";
         country.Visible = orders.Visible = !contracts.Visible;
         country.Text = step == 0 ? "等待选择目标" : $"{atlas.Region(selected).Name}  ·  好感 {state.NationOpinions[atlas.Region(selected).OwnerCode]} · 紧张 {state.WorldTension}";
         advance.Visible = waiting;
+        skipDays.Visible = waiting && l.Order == "strike_region";
+        advance.Size = new(skipDays.Visible ? 148 : 302, 44);
         orders.Bind(state, selected, waiting ? "advance" : l.Order, practice.AvailableWorldSupply);
         if (waiting)
         {
@@ -190,7 +219,7 @@ public sealed partial class TutorialOverlay : Control
             instruction.Text = op == null
                 ? "点下方「+1日」完成动员。宣战后要等 2 天才能进攻，5 天后才可再次宣战。"
                 : $"{op.CurrentPhaseLabel}，进度 {op.ProgressPct}%。逐日推进至决战，观察补给和战损。";
-            advance.Text = $"+1日    ·    还需 {op?.DaysRemaining ?? (WorldMapEngine.WarPrepDays - tutDay)} 日";
+            advance.Text = op == null ? $"+1日    ·    还需 {WorldMapEngine.WarPrepDays - tutDay} 日" : $"+1日  ·  剩{op.DaysRemaining}日";
         }
     }
 

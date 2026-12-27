@@ -54,6 +54,7 @@ public partial class Main : Control
     private Button grandQuickBtn = null!;
     private Button guideQuickBtn = null!;
     private Button menuQuickBtn = null!;
+    private FormationDeploymentView deploymentView = null!;
     private WorldOrders worldActionPanel = null!;
     private Button objective = null!;
     private bool tutorialFromMenu;
@@ -250,7 +251,7 @@ public partial class Main : Control
             else if (args.Contains("--capture-grand-epilogue")) CaptureGrandEpilogue();
             else if (args.Contains("--capture-opening")) CaptureOpening();
             else if (args.Contains("--capture-mainmenu")) CaptureMainMenu();
-            else if (args.Contains("--capture-worldmap")) CaptureWorldMap();
+            else if (args.Contains("--capture-worldmap") || args.Contains("--capture-deployment")) CaptureWorldMap(args.Contains("--capture-deployment"));
             else if (args.Contains("--capture-tutorial")) CaptureTutorial();
             else if (args.Contains("--capture-playtest")) CapturePlaytest();
             else if (args.Contains("--capture-grand-crisis")) CaptureGrandCrisis();
@@ -397,7 +398,12 @@ public partial class Main : Control
 
         militaryView = new MilitaryView(font, cabinetPortraits[3]);
         militaryView.DirectiveCommitted += OnMilitaryDirectiveCommitted;
-        militaryView.FormationRedeployRequested += OnFormationRedeploy;
+        militaryView.FormationRedeployRequested += id =>
+        {
+            playing = false;
+            HidePopovers();
+            deploymentView.OpenForUnit(session.EnsureWorldMap(worldAtlas), id);
+        };
         militaryView.CloseRequested += () => SetDrawer(DrawerMode.None);
         AddChild(militaryView);
 
@@ -449,6 +455,9 @@ public partial class Main : Control
         // Layer 2c: Popovers, Guide & Search (ZIndex 45–50)
         BuildDateJumpPopover();
         BuildContextMenu();
+        deploymentView = new FormationDeploymentView(font, worldAtlas);
+        deploymentView.Confirmed += OnFormationRedeploy;
+        AddChild(deploymentView);
 
         playtestGuideView = new PlaytestGuideView(font, cabinetPortraits);
         playtestGuideView.NavigateRequested += NavigateFromGuide;
@@ -986,7 +995,7 @@ public partial class Main : Control
             }
             Refresh();
         };
-        worldActionPanel.FormationRedeployRequested += OnFormationRedeploy;
+        worldActionPanel.DeploymentRequested += OpenDeployment;
         worldActionPanel.ContractRequested += OpenContract;
         worldActionPanel.DiplomacyRequested += () =>
         {
@@ -1011,8 +1020,22 @@ public partial class Main : Control
         SetDrawer(DrawerMode.Dispatch);
     }
 
+    private ActiveWorldOperation? SelectedFront()
+    {
+        if (!worldMapMode || session.WorldMap == null) return null;
+        if (InContinuation ? session.GrandCampaign?.PendingDecision != null || session.GrandCampaign is { Reached1949End: true }
+            : Sim.Complete || ScenarioEvents.GetPendingDecision(session) != null) return null;
+        return WorldMapEngine.FindActiveOperationForRegion(session.WorldMap, selectedWorldRegion);
+    }
+
     private void FollowObjective()
     {
+        if (SelectedFront() is { } front)
+        {
+            if (front.IsPlayerAttack) SingleStep();
+            else OpenDeployment(front.TargetRegionId);
+            return;
+        }
         if (InContinuation) { OpenGrandCampaign(); return; }
         if (Sim.Complete || ScenarioEvents.GetPendingDecision(session) != null) OpenTelegramOrEpilogue();
         else if (Sim.Day < scenario.Rules.ContractDay) OpenContract();
@@ -1368,10 +1391,7 @@ public partial class Main : Control
             actions.Add(($"聚焦 {reg.Name}", () => { selectedWorldRegion = reg.Id; worldMapCanvas.FocusRegion(reg.Id); Refresh(); }));
             if (ctrlCode == WorldMapEngine.PlayerNationCode)
             {
-                var idleForm = WorldMapEngine.GetFormations(wm).FirstOrDefault(f =>
-                    string.IsNullOrEmpty(f.AssignedOpId) && f.RegionId != reg.Id && (f.Domain != MilitaryDomain.Sea || reg.IsCoastal));
-                if (idleForm != null)
-                    actions.Add(($"调防 {idleForm.Id} 至此区", () => OnFormationRedeploy(idleForm.Id, reg.Id)));
+                actions.Add(("选择编队调防", () => OpenDeployment(reg.Id)));
                 actions.Add(("查看军务编队 (G)", () => SetDrawer(DrawerMode.Military)));
                 actions.Add(("规划国家工程 (Y)", OpenGrandCampaign));
             }
@@ -1402,6 +1422,17 @@ public partial class Main : Control
             contextBtns.Add(btn);
         }
         contextMenu.Visible = true;
+    }
+
+    private void OpenDeployment(string regionId)
+    {
+        playing = false;
+        HidePopovers();
+        worldActionPanel.CancelPreview();
+        selectedWorldRegion = regionId;
+        inspectorOpen = true;
+        Refresh();
+        deploymentView.Open(session.EnsureWorldMap(worldAtlas), regionId);
     }
 
     private void OnFormationRedeploy(string formationId, string targetRegionId)
@@ -1510,7 +1541,8 @@ public partial class Main : Control
 
     private void OpenGrandCampaign()
     {
-        if (session.GrandCampaign is not { Active: true })
+        playing = false;
+        if (Sim.Complete && session.GrandCampaign is not { Active: true })
         {
             var rc = session.EnterGrandCampaignMode(eastAsiaMap);
             SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
@@ -1540,7 +1572,7 @@ public partial class Main : Control
 
     private void OnGrandAdvance(int days, bool stopOnEvent)
     {
-        if (stopOnEvent && session.GrandCampaign?.PendingDecision is { } pending)
+        if (session.GrandCampaign?.PendingDecision is { } pending)
         {
             string msg = $"请先在右侧批复《{pending.Title.Trim('《', '》')}》后再继续推进至下个节点。";
             SetFeedback(msg, true);
@@ -1551,7 +1583,7 @@ public partial class Main : Control
         bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
         int effDays = sandbox && days >= 5200 ? 365 * 3 : days;
         bool warInProgress = session.WorldMap is { } world && WorldMapEngine.GetAtWarNations(world).Length > 0;
-        var rc = session.AdvanceGrandCampaignDays(eastAsiaMap, effDays, stopOnEvent || warInProgress);
+        var rc = session.AdvanceGrandCampaignDays(eastAsiaMap, effDays, stopOnEvent || warInProgress, pauseForDecision: true);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
         if (rc.Status == ReceiptStatus.Rejected)
             grandView.ShowNotice(rc.Message, true);
@@ -1792,6 +1824,7 @@ public partial class Main : Control
 
     private void SetDrawer(DrawerMode mode)
     {
+        if (mode == DrawerMode.Grand) playing = false;
         if (drawer == DrawerMode.Dispatch && mode != DrawerMode.Dispatch) forecastCts?.Cancel();
         if (mode != DrawerMode.None) worldActionPanel.CancelPreview();
         if (drawer != mode)
@@ -2244,7 +2277,7 @@ public partial class Main : Control
         Refresh();
     }
 
-    private bool InContinuation => session.GrandCampaign is { Active: true } gc && (Sim.Complete || gc.Day > Sim.Day);
+    private bool InContinuation => session.InContinuation;
 
     private void AdvanceFromMap(int days)
     {
@@ -2364,6 +2397,7 @@ public partial class Main : Control
 
     public override void _Process(double delta)
     {
+        if (deploymentView.Visible) return;
         if (worldReports.Count > 0) ShowNextWorldReport();
         zoomLabel.Text = $"{Math.Round((worldMapMode ? worldMapCanvas.ZoomLevel : mapCanvas.ZoomLevel) * 100)}%";
 
@@ -2460,11 +2494,18 @@ public partial class Main : Control
     {
         if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
 
+        if (deploymentView.Visible)
+        {
+            if (key.Keycode == Key.Escape) deploymentView.Close();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
         if (key.Keycode == Key.Escape)
         {
             if (prologueView.Visible) { prologueView.CompletePrologue(); GetViewport().SetInputAsHandled(); return; }
             if (grandEpilogueModal.Visible) { grandEpilogueModal.Visible = false; GetViewport().SetInputAsHandled(); return; }
-            if (tutorialOverlay.Visible) { tutorialOverlay.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
+            if (tutorialOverlay.Visible) { if (!tutorialOverlay.CloseDeployment()) tutorialOverlay.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (mainMenuView.Visible)
             {
                 mainMenuView.Back();
@@ -2479,7 +2520,6 @@ public partial class Main : Control
             if (contextMenu.Visible || dateJumpPanel.Visible) { HidePopovers(); GetViewport().SetInputAsHandled(); return; }
             if (worldActionPanel.CancelPreview()) { Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (drawer != DrawerMode.None) { SetDrawer(DrawerMode.None); GetViewport().SetInputAsHandled(); return; }
-            if (worldActionPanel.CancelPreview()) { GetViewport().SetInputAsHandled(); return; }
             if (selectedRoute != null) { selectedRoute = null; Refresh(); GetViewport().SetInputAsHandled(); return; }
             OpenMainMenu(inGamePauseMode: true);
             GetViewport().SetInputAsHandled();
@@ -2641,7 +2681,7 @@ public partial class Main : Control
         if (InContinuation && session.GrandCampaign is { } gcStrip)
         {
             int projActive = gcStrip.ActiveProjects?.Length ?? 0;
-            int projDone = gcStrip.CompletedProjectIds?.Length ?? 0;
+            int projDone = gcStrip.CountBuiltNationalProjects();
             int blkCount = session.TheaterDirective.BlockedZones?.Length ?? 0;
             bool hasPending = gcStrip.PendingDecision != null;
             int atWarCnt = session.WorldMap != null ? WorldMapEngine.GetAtWarNations(session.WorldMap).Length : 0;
@@ -2831,8 +2871,19 @@ public partial class Main : Control
             if (dipTargetCode == "CHN") ((SegmentBarWidget)inspBar).SetValues(chnStr, 0, ctrlNat.MilitaryPower);
             else ((SegmentBarWidget)inspBar).SetValues(chnStr, enemyStr, chnStr + enemyStr);
 
-            string[] wLabels = ["实控 / 威胁", "外交与好感", "军力对比", "石油 / 工业", "战局态势"];
+            string[] wLabels = ["实控 / 威胁", "外交与好感", "全国军力", "石油 / 工业", "战局态势"];
             var opOnReg = WorldMapEngine.FindActiveOperationForRegion(wmState, reg.Id);
+            if (isOwn) wLabels[2] = "驻防兵力";
+            if (opOnReg != null)
+            {
+                var (ours, enemy) = WorldMapEngine.FrontlineBalance(worldAtlas, wmState, opOnReg);
+                inspBarLabel.Text = $"前线兵力    我方 {ours}    /    {dipTarget.Name} {enemy}";
+                ((SegmentBarWidget)inspBar).SetValues(ours, enemy, Math.Max(1, ours + enemy));
+                if (SelectedFront() is { } front)
+                    objective.Text = front.IsPlayerAttack
+                        ? front.SupplyDelayDays > 0 ? "等待补给  ·  推进 1 日" : $"跟进攻势  ·  推进 1 日（余 {front.DaysRemaining} 日）"
+                        : $"增援守军  ·  距决战 {front.DaysRemaining} 日";
+            }
             int thVal = WorldMapEngine.GetNationThreat(wmState, dipTargetCode);
             bool inCoal = WorldMapEngine.IsInCoalition(wmState, dipTargetCode);
             int readyDay = WorldMapEngine.GetWarReadyDay(wmState, dipTargetCode);
@@ -2848,7 +2899,7 @@ public partial class Main : Control
             [
                 dipTargetCode == "CHN" ? ctrlNat.Name : $"{ctrlNat.Name} · 威{thVal}",
                 dipTargetCode == "CHN" ? "本土核心" : $"{WorldMapCanvas.StatusLabel(rel)}{(inCoal ? "·联防" : "")} ({opinion:+0;-0;0})",
-                dipTargetCode == "CHN" ? $"现代化 {chnStr}" : $"{chnStr} vs {enemyStr}",
+                isOwn ? $"{WorldMapEngine.GarrisonPower(worldAtlas, wmState, reg.Id)} · {WorldMapEngine.GetFormations(wmState).Count(f => WorldMapEngine.IsStationed(wmState, f, reg.Id))} 支编队" : $"{chnStr} vs {enemyStr}",
                 $"油 {reg.OilYield} · 工 {reg.IndustryYield}",
                 statusLine
             ];
@@ -3028,7 +3079,7 @@ public partial class Main : Control
             dayCounter.Text = $"{grand.Date:yyyy年} · 第 {grand.Day} 日";
             tickerText.Text = grand.PendingDecision?.Title ?? grand.WorldOrderTitle;
             int activeProj = grand.ActiveProjects?.Length ?? 0;
-            statusChips.Text = $"大战略  ·  财政 {grand.Treasury:N0}  ·  燃油 {grand.Fuel:N0}  ·  工程 {(activeProj > 0 ? $"在建 {activeProj}" : $"{grand.CompletedProjectIds?.Length ?? 0}/6")}  ·  空格实时推演 / Y 规划";
+            statusChips.Text = $"大战略  ·  财政 {grand.Treasury:N0}  ·  燃油 {grand.Fuel:N0}  ·  工程 {(activeProj > 0 ? $"在建 {activeProj}" : $"{grand.CountBuiltNationalProjects()}/6")}  ·  空格实时推演 / Y 规划";
         }
         statusChips.AddThemeColorOverride("font_color", Sim.TotalFuelGap > 0 || (Sim.Complete && !Sim.Won) ? ThemeTokens.Alert : ThemeTokens.Mint);
         branchTag.Text = compiledContent.LoadedPacks.Length > 0
@@ -3562,9 +3613,13 @@ public partial class Main : Control
         foreach (string label in new[] { "商贸协定", "取消", "商贸协定", "确认签约", "正式宣战", "确认宣战",
                      "+1日", "+1日", "进攻", "确认进攻" })
             Press(tutorialOverlay, label);
-        for (int day = 0; day < 15 && tutorialOverlay.FindChildren("*", "Button", true, false)
-                 .OfType<Button>().Any(b => b.IsVisibleInTree() && b.Text.StartsWith("+1日", StringComparison.Ordinal)); day++)
-            Press(tutorialOverlay, "+1日");
+        Press(tutorialOverlay, "+1日");
+        Press(tutorialOverlay, "推进至决战");
+        Press(tutorialOverlay, "调防增援");
+        var drillTransfer = tutorialOverlay.FindChildren("*", "Button", true, false).OfType<Button>()
+            .First(b => b.IsVisibleInTree() && b.Text.Length == 0 && !b.Disabled);
+        Click(drillTransfer);
+        Press(tutorialOverlay, "确认调动");
         foreach (string label in new[] { "停战谈判", "改为撤军", "确认撤军并停战", "铁路改造  +  护航", "结束演练" })
             Press(tutorialOverlay, label);
         if (tutorialOverlay.Visible || session.WorldMap != beforePractice) throw new Exception("tutorial leaked into campaign");
@@ -3574,6 +3629,10 @@ public partial class Main : Control
         if (!worldMapMode || worldMapCanvas.ZoomLevel != 1) throw new Exception("world rail reset");
         selectedWorldRegion = "JPN_KOR";
         Refresh();
+        Press(worldActionPanel, "调防增援");
+        if (!deploymentView.Visible) throw new Exception("occupation reinforcement shortcut");
+        Press(deploymentView, "取消");
+        if (deploymentView.Visible || session.WorldMap != beforePractice) throw new Exception("cancelled transfer changed the map");
         Press(worldActionPanel, "停战谈判");
         Press(worldActionPanel, "改为撤军");
         Press(worldActionPanel, "确认撤军并停战");
@@ -3742,7 +3801,24 @@ public partial class Main : Control
         session.EnsureWorldMap(worldAtlas);
         CloseAll();
         worldMapMode = true; inspectorOpen = true; await CheckScreen("WorldMap");
+        OpenDeployment("CHN_NORTH");
+        await CheckScreen("FormationDeployment", deploymentView);
+        deploymentView.Close();
+        deploymentView.OpenForUnit(session.WorldMap!, "G3");
+        await CheckScreen("FormationDestination", deploymentView);
+        deploymentView.Close();
         worldMapMode = false; inspectorOpen = true; await CheckScreen("YangtzeMap");
+
+        OpenGrandCampaign();
+        if (session.GrandCampaign != null) throw new Exception("planning preview started a campaign");
+        var previewTab = grandView.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.Text.StartsWith("国家战略工程", StringComparison.Ordinal));
+        previewTab.EmitSignal(BaseButton.SignalName.Pressed);
+        await CheckScreen("Grand_ProjectPreview", grandView);
+        if (grandView.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Any(b => b.IsVisibleInTree() && !b.Disabled && b.Text == "立项开工"))
+            throw new Exception("construction offered before early transition");
+        CloseAll();
 
         // 2. Main Menu subtabs
         OpenMainMenu(inGamePauseMode: false);
@@ -3805,6 +3881,10 @@ public partial class Main : Control
         session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true);
         SetDrawer(DrawerMode.Grand);
         await CheckScreen("Grand_Crisis", grandView);
+        var projectsTab = grandView.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.Text.StartsWith("国家战略工程", StringComparison.Ordinal));
+        projectsTab.EmitSignal(BaseButton.SignalName.Pressed);
+        await CheckScreen("Grand_Projects", grandView);
         CloseAll();
 
         // 7. Playtest Guide, DateJump, Search, EventModal, Epilogue, GrandEpilogue, WorldWarReport
@@ -3840,7 +3920,7 @@ public partial class Main : Control
         worldWarReportModal.HideModal();
 
         GD.Print($"AUDIT_SUMMARY checked={totalChecked} blocked={totalBlocked} tiny={totalZeroSize} overlaps={totalOverlaps}");
-        GetTree().Quit(totalBlocked > 0 ? 1 : 0);
+        GetTree().Quit(totalBlocked + totalZeroSize + totalOverlaps > 0 ? 1 : 0);
     }
 
     private async Task SaveShot(string fileName)
@@ -4000,7 +4080,7 @@ public partial class Main : Control
         await SaveShot("prototype-mainmenu.png");
     }
 
-    private async void CaptureWorldMap()
+    private async void CaptureWorldMap(bool deployment)
     {
         interactiveEvents = false;
         Restart(0);
@@ -4026,7 +4106,14 @@ public partial class Main : Control
         worldMapCanvas.ResetCamera();
 
         Refresh();
-        await SaveShot("prototype-worldmap.png");
+        if (deployment)
+        {
+            OpenDeployment("JPN_KOR");
+            var row = deploymentView.FindChildren("*", "Button", true, false).OfType<Button>()
+                .First(b => b.Text.Length == 0 && !b.Disabled);
+            row.EmitSignal(BaseButton.SignalName.Pressed);
+        }
+        await SaveShot(deployment ? "prototype-deployment.png" : "prototype-worldmap.png");
     }
 
     private async void CaptureTutorial()

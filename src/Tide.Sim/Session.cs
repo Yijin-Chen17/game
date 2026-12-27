@@ -164,7 +164,7 @@ public sealed class CampaignSession
         if (WorldMap != null)
         {
             attachedAtlas = WorldAtlas.Default;
-            WorldMap = WorldMap with { CurrentDay = StrategicDay };
+            WorldMap = WorldMap with { CurrentDay = StrategicDay, Fleet = World.FleetAt(StrategicDay) };
         }
         commandLog.AddRange(snapshot.CommandLog);
         foreach (var r in snapshot.Receipts)
@@ -222,7 +222,7 @@ public sealed class CampaignSession
         }
 
         // Allow Grand Campaign commands even after Day 90 P0 completion!
-        if (World.Complete && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
+        if ((World.Complete || InContinuation) && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
             or CommandKind.ResolveGrandDecision or CommandKind.LaunchGrandProject or CommandKind.WorldMapAction
             or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder or CommandKind.SetMilitaryOrder
             or CommandKind.SetGovernanceOrder or CommandKind.StartNationalProject or CommandKind.DeployFormation))
@@ -236,6 +236,11 @@ public sealed class CampaignSession
                 hash,
                 World.Day);
         }
+
+        if (envelope.Kind is CommandKind.StartNationalProject or CommandKind.LaunchGrandProject &&
+            GrandCampaign is { Reached1949End: true } && StrategyDirective.Mode != VictoryMode.Sandbox)
+            return new CommandReceipt(envelope.RequestId, ReceiptStatus.Rejected, RejectReason.CampaignComplete,
+                CurrentRevision, "已到达 1949 年底，切入沙盒后可继续建设。", hash, StrategicDay);
 
         // 3. Validate and apply atomically.
         var before = CurrentRevision;
@@ -281,15 +286,18 @@ public sealed class CampaignSession
 
     public DayReport Step()
     {
+        if (InContinuation) throw new InvalidOperationException("已转入大战略，请从续局推进时间。");
         // Opening the grand desk previews today's position. A first-season step invalidates that preview.
         if (GrandCampaign is { Active: true } preview && preview.Day == World.Day) GrandCampaign = null;
         LastWorldDayResult = null;
         var report = World.Step(ActivePolicy, () =>
         {
             if (WorldMap == null || GrandCampaign is { Active: true }) return;
-            LastWorldDayResult = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, WorldMap, World.SupplyOperation);
+            var fleet = World.FleetAt(World.Day);
+            var map = WorldMap.Fleet == fleet ? WorldMap : WorldMap with { Fleet = fleet };
+            LastWorldDayResult = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, map, World.SupplyOperation);
             WorldMap = LastWorldDayResult.State;
-        });
+        }, WorldMap);
         history.Add(report);
         MaybeRecordMilestoneCheckpoint();
         return report;
@@ -396,7 +404,7 @@ public sealed class CampaignSession
 
     public bool CanModify(CommandKind kind)
     {
-        if (World.Complete) return false;
+        if (World.Complete || InContinuation) return false;
         var r = Scenario.Rules;
         return kind switch
         {
@@ -450,9 +458,15 @@ public sealed class CampaignSession
         return rc;
     }
 
-    public CommandReceipt AdvanceGrandCampaignDays(TheaterTopology map, int days, bool stopOnEvent = false, string issuer = "player")
+    public CommandReceipt AdvanceGrandCampaignDays(TheaterTopology map, int days, bool stopOnEvent = false,
+        string issuer = "player", bool pauseForDecision = false)
     {
         var prev = GrandCampaign;
+        var order = CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent);
+        if (days <= 0 || pauseForDecision && prev?.PendingDecision != null)
+            return new CommandReceipt(order.RequestId, ReceiptStatus.Rejected,
+                days <= 0 ? RejectReason.InvalidParameter : RejectReason.WindowClosed, CurrentRevision,
+                days <= 0 ? "推进天数必须大于零。" : "请先批复当前提案。", order.PayloadHash(), StrategicDay);
         var prevWorldMap = WorldMap;
         var prevLastWorld = LastWorldDayResult;
         if (prev is not { Active: true })
@@ -462,7 +476,8 @@ public sealed class CampaignSession
         var reactions = new List<WorldReactionEvent>();
         var logs = new List<WorldOperationLog>();
         var current = WorldMap;
-        (int Fuel, int Goods, bool MajorEvent, WorldMapState Map) SettleOperations(int fuel, int goods)
+        var ticks = new List<WorldBattleTick>();
+        (int Fuel, int Goods, bool MajorEvent, WorldMapState Map) SettleOperations(int fuel, int goods, bool hasDock)
         {
             int fuelUsed = 0, goodsUsed = 0;
             var step = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, current!, (_, cost) =>
@@ -471,19 +486,24 @@ public sealed class CampaignSession
                 fuelUsed += cost.Fuel;
                 goodsUsed += cost.Goods;
                 return true;
-            });
+            }, hasDock);
             current = step.State;
+            ticks.AddRange(step.Ticks);
             battles.AddRange(step.CompletedBattles);
             reactions.AddRange(step.Reactions);
             logs.AddRange(step.NewLogs);
             return (fuelUsed, goodsUsed, step.ShouldPause, current);
         }
         GrandCampaign = GrandCampaignEngine.AdvanceDays(GrandCampaign!, this, map, days, stopOnEvent,
-            current == null ? null : SettleOperations);
+            current == null ? null : SettleOperations, pauseForDecision);
         WorldMap = current;
-        LastWorldDayResult = current == null ? null : new(current, battles.ToArray(), reactions.ToArray(), logs.ToArray());
+        LastWorldDayResult = current == null ? null : new(current, battles.ToArray(), reactions.ToArray(), logs.ToArray())
+        {
+            Ticks = ticks.GroupBy(t => t.RegionId).Select(g =>
+                new WorldBattleTick(g.Key, g.Sum(t => t.EnemyLoss), g.Sum(t => t.PlayerLoss))).ToArray()
+        };
 
-        var rc = Submit(CommandEnvelope.AdvanceGrandCampaign(NextRequestId(issuer), days, stopOnEvent), CurrentRevision);
+        var rc = Submit(order, CurrentRevision);
         if (rc.Status == ReceiptStatus.Rejected)
         {
             GrandCampaign = prev;
@@ -510,10 +530,13 @@ public sealed class CampaignSession
 
     public void AttachWorldAtlas(WorldAtlas atlas) => attachedAtlas = atlas;
 
+    private WorldMapState CurrentOrNewMap(WorldAtlas atlas) =>
+        WorldMap ?? WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay, Fleet = World.FleetAt(StrategicDay) };
+
     public WorldMapState EnsureWorldMap(WorldAtlas atlas)
     {
         attachedAtlas = atlas;
-        return WorldMap ??= WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay };
+        return WorldMap = CurrentOrNewMap(atlas);
     }
 
     public (CommandReceipt Receipt, WorldActionResult Result) ApplyWorldMapAction(
@@ -522,10 +545,14 @@ public sealed class CampaignSession
         attachedAtlas = atlas;
         var rc = Submit(CommandEnvelope.WorldAction(NextRequestId(issuer), actionKind, targetNationCode, targetRegionId), CurrentRevision);
         return (rc, rc.Status == ReceiptStatus.Accepted ? lastAction! :
-            new WorldActionResult(false, WorldMap ?? WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay }, rc.Message));
+            new WorldActionResult(false, CurrentOrNewMap(atlas), rc.Message));
     }
 
     private WorldActionResult? lastAction;
+    public bool InContinuation => GrandCampaign is { Active: true } gc &&
+        (World.Complete || gc.Day > World.Day || gc.ActiveProjects is { Length: > 0 } ||
+         gc.CompletedProjects is { Length: > 0 } || gc.CompletedProjectIds is { Length: > 0 });
+
     public int StrategicDay => GrandCampaign is { Active: true } gc ? gc.Day : World.Day;
     public WorldSupplyCost AvailableWorldSupply => GrandCampaign is { Active: true } gc
         ? new(gc.Fuel, gc.Goods) : World.AvailableWorldSupply;
@@ -576,6 +603,8 @@ public sealed class CampaignSession
                     return (false, RejectReason.InvalidParameter, "缺少护航选项。");
                 if (escort && World.Plan.Contract == "small")
                     return (false, RejectReason.InvalidParameter, "快速小单不配备舰队护航。");
+                if (escort && World.Day + 1 == r.SailDay && !WorldMapEngine.CanDispatchFleet(WorldMap, "S1", r.SailDay))
+                    return (false, RejectReason.WindowClosed, "S1 正在执行任务或整备，无法参加明日护航。");
                 World.ApplyPlan(World.Plan with { Escort = escort });
                 return (true, RejectReason.None, escort ? "设定：派舰队护航油船" : "设定：舰队留港待命");
 
@@ -584,6 +613,9 @@ public sealed class CampaignSession
                     return (false, RejectReason.WindowClosed, $"第 {r.RescueDay} 日救援窗口已过。");
                 if (p.Rescue is not bool rescue)
                     return (false, RejectReason.InvalidParameter, "缺少救援选项。");
+                if (rescue && World.Day + 1 == r.RescueDay && (World.FleetBusyThrough >= r.RescueDay ||
+                    !WorldMapEngine.CanDispatchFleet(WorldMap, "S2", r.RescueDay)))
+                    return (false, RejectReason.WindowClosed, "舰队已有任务或尚未整备，请改派民船救援。");
                 World.ApplyPlan(World.Plan with { Rescue = rescue });
                 return (true, RejectReason.None, rescue ? "设定：优先派舰队救援" : "设定：改由民船接力");
 
@@ -798,7 +830,7 @@ public sealed class CampaignSession
                 if (string.IsNullOrWhiteSpace(p.WorldActionKind) || string.IsNullOrWhiteSpace(p.TargetNationCode))
                     return (false, RejectReason.InvalidParameter, "缺少全球战略指令参数。");
                 var atlas = attachedAtlas ?? WorldAtlas.Default;
-                var state = WorldMap ?? WorldMapEngine.CreateInitial(atlas) with { CurrentDay = StrategicDay };
+                var state = CurrentOrNewMap(atlas);
                 var action = WorldMapEngine.ApplyAction(atlas, state, StrategicDay,
                     p.WorldActionKind, p.TargetNationCode, p.TargetRegionId);
                 if (!action.Success) return (false, RejectReason.InvalidParameter, action.Message);
@@ -820,7 +852,7 @@ public sealed class CampaignSession
                 if (string.IsNullOrWhiteSpace(p.FormationId) || string.IsNullOrWhiteSpace(p.TargetRegionId))
                     return (false, RejectReason.InvalidParameter, "缺少编队调防参数。");
                 var fAtlas = attachedAtlas ?? WorldAtlas.Default;
-                var fState = WorldMap ?? WorldMapEngine.CreateInitial(fAtlas) with { CurrentDay = StrategicDay };
+                var fState = CurrentOrNewMap(fAtlas);
                 var fAct = WorldMapEngine.RedeployFormation(fAtlas, fState, p.FormationId, p.TargetRegionId);
                 if (!fAct.Success) return (false, RejectReason.InvalidParameter, fAct.Message);
                 WorldMap = fAct.State;

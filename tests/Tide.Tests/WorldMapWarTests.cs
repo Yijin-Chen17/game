@@ -446,8 +446,11 @@ public sealed class WorldMapWarTests
         state = AdvanceUntilOperationDone(state, "JPN_HOME", ref day);
 
         // Now capture USA_WEST
-        state = WorldMapEngine.ApplyAction(Atlas, state, day, "strike_region", "USA", "USA_WEST").State;
-        state = AdvanceUntilOperationDone(state, "USA_WEST", ref day);
+        var west = WorldMapEngine.ApplyAction(Atlas, state, day, "strike_region", "USA", "USA_WEST");
+        Assert.True(west.Success, west.Message);
+        state = AdvanceUntilOperationDone(west.State, "USA_WEST", ref day);
+        Assert.True(state.BattleReports!.Last(b => b.TargetRegionId == "USA_WEST").AttackerWon,
+            state.BattleReports!.Last(b => b.TargetRegionId == "USA_WEST").Summary);
 
         var hold = WorldMapEngine.ApplyAction(Atlas, state, day, "peace", "JPN");
         var peace = WorldMapEngine.ApplyAction(Atlas, state, day, "peace_withdraw", "JPN");
@@ -687,8 +690,10 @@ public sealed class WorldMapWarTests
         Assert.Empty(withdrawn.State.ActiveOperations!);
     }
 
-    [Fact]
-    public void OriginalFiveFieldSaveStillVerifies_AndEditedSaveIsRejected()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EarlierMapSavesStillVerify_AndEditedSavesAreRejected(bool fiveFields)
     {
         var scenario = LoadBaseScenario();
         var session = new CampaignSession(scenario, scenario.Plans[0]);
@@ -700,7 +705,10 @@ public sealed class WorldMapWarTests
             SaveStore.Save(file, session, "旧版地图");
             var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
             var world = root["session"]!["worldMap"]!.AsObject();
-            foreach (var key in world.Select(kv => kv.Key).Skip(5).ToArray()) world.Remove(key);
+            if (fiveFields)
+                foreach (var key in world.Select(kv => kv.Key).Skip(5).ToArray()) world.Remove(key);
+            else
+                Assert.True(world.Remove("recentReactions"));
             var original = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 header = root["header"], contentLock = root["contentLock"], session = root["session"]

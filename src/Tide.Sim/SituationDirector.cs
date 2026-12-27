@@ -71,7 +71,7 @@ public static class SituationDirector
         var r = s.Rules;
         var gc = session.GrandCampaign;
 
-        if (gc is { Active: true })
+        if (session.InContinuation && gc is { Active: true })
             return EvaluateGrandCampaign(session, gc, theater);
 
         var port = w.Stocks.Single(x => x.Id == "S");

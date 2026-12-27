@@ -156,9 +156,9 @@ public static class NarrativeLore
                 "《一艘船，两头急》",
                 $"第 {w.Day} 日 · 东海海防与应急联席",
                 [
-                    new(3, "白虎", "国防主管", w.Plan.Escort && w.ActiveContract != "small"
+                    new(3, "白虎", "国防主管", w.FleetAt(session.StrategicDay)?.UnitId == "S1"
                         ? $"主力舰队已排定远洋护航，预计占档至第 {w.FleetBusyThrough} 日。近海若有突发险情，必须早做民船接力准备。"
-                        : "主力舰队目前留港待命，既能守住东海门户，也可随时驰援近海遇险客轮。",
+                        : "近海救援需要 S2 驱逐支队。若它正在作战或整备，就得安排民船接力。",
                         $"危机 {w.Crisis}"),
                     new(2, "青鸟", "外交主管", "一艘客轮遇险虽小，但全世界都在盯着上海港怎么反应——及时救回乘客，比十份外交照会都更能证明我们的克制与力量。"),
                     new(4, "应龙", "农业主管", "别忘了港口日消耗！护航油费一次性预付出去后，月底春耕还得留足两千份自由油。", $"自由油 {freeFuel:N0}"),
@@ -210,7 +210,9 @@ public static class NarrativeLore
     {
         var gc = session.GrandCampaign
             ?? throw new InvalidOperationException("尚未进入 1936–1949 大战略续局，无法生成时代终章。");
-        var completed = gc.CompletedProjects ?? [];
+        var completed = (gc.CompletedProjectIds ?? []).Select(id => NationalProjectCatalog.Find(id)?.Name ?? id)
+            .Concat((gc.CompletedProjects ?? []).Except(gc.CompletedProjectIds ?? [], StringComparer.Ordinal)
+                .Select(id => GrandProjectCatalog.All.FirstOrDefault(p => p.Id == id)?.ShortName ?? id)).ToArray();
         string headline = gc.TotalShortageDays == 0 && gc.Satisfaction >= 90
             ? $"《十四年零断供铸就盛世：{gc.WorldOrderTitle}》"
             : gc.CoalitionStageIndex >= (int)CoalitionStage.TradeRestrictions
@@ -219,8 +221,10 @@ public static class NarrativeLore
 
         string verdict = gc.TotalShortageDays == 0 ? "时代典范" : gc.Satisfaction >= 75 ? "稳健立世" : "负重前行";
         string projNote = completed.Length > 0
-            ? $"期间主动落成 {completed.Length} 项国家级战略工程（{string.Join("、", completed.Select(id => GrandProjectCatalog.Find(id).ShortName))}），为后续数十年打下自主骨架。"
-            : "期间主要依靠既有工业存量与外交周旋维持平衡，尚未开工大型新增国家工程。";
+            ? $"期间主动落成 {completed.Length} 项国家级战略工程（{string.Join("、", completed)}），为后续数十年打下自主骨架。"
+            : gc.ActiveProjects is { Length: > 0 } active
+                ? $"仍有 {active.Length} 项工程在建，包括{active[0].Name}。"
+                : "期间主要依靠既有工业存量与外交周旋维持平衡，尚未开工大型新增国家工程。";
 
         string[] chapters =
         [

@@ -147,7 +147,7 @@ public static class ForecastEngine
             receipts.Add(draft.Submit(draftEnv, draft.CurrentRevision));
         }
 
-        int remaining = scenario.Duration - baseRevision.Day;
+        int remaining = baseline.InContinuation ? 0 : scenario.Duration - baseRevision.Day;
         int steps = Math.Min(request.HorizonDays, remaining);
         ForecastDifference? firstDiff = null;
 

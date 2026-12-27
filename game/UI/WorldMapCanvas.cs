@@ -32,6 +32,8 @@ public sealed partial class WorldMapCanvas : Control
     private readonly bool preview;
     private Vector2 camCenter, targetCenter;
     private readonly Dictionary<string, Rect2> labels = new();
+    private readonly Dictionary<string, Rect2> operationLabels = new();
+    private readonly Dictionary<string, Rect2> unitLabels = new();
     private float camZoom = 1.0f;
     private float targetZoom = 1.0f;
     private bool dragging;
@@ -345,6 +347,10 @@ public sealed partial class WorldMapCanvas : Control
 
     private WorldRegionDef? HitAtScreen(Vector2 screenPos)
     {
+        foreach (var (id, bounds) in operationLabels)
+            if (bounds.HasPoint(screenPos)) return atlas.Region(id);
+        foreach (var (id, bounds) in unitLabels)
+            if (bounds.HasPoint(screenPos)) return atlas.Region(id);
         foreach (var (id, bounds) in labels)
             if (bounds.HasPoint(screenPos)) return atlas.Region(id);
         var w = ScreenToWorld(screenPos);
@@ -413,11 +419,11 @@ public sealed partial class WorldMapCanvas : Control
                 activeOp.IsPlayerAttack ? ThemeTokens.GoldBright : ThemeTokens.Alert));
         }
 
-        var stationed = WorldMapEngine.GetFormations(state).Where(f => f.RegionId == hit.Id).ToArray();
+        var stationed = WorldMapEngine.GetFormations(state).Where(f => WorldMapEngine.IsStationed(state, f, hit.Id)).ToArray();
         if (stationed.Length > 0)
         {
             string fList = string.Join("、", stationed.Select(f => $"{f.Id}({f.Org}%)"));
-            rows.Add(new("驻扎编队", fList, ThemeTokens.Mint));
+            rows.Add(new("驻军 / 组织度", fList, ThemeTokens.Mint));
         }
 
         rows.Add(new("战区产油 / 工业", $"石油 {hit.OilYield} · 工业 {hit.IndustryYield} · {(hit.IsCoastal ? "临海可两栖" : "内陆")}", ThemeTokens.Foreground));
@@ -647,7 +653,7 @@ public sealed partial class WorldMapCanvas : Control
 
             DrawTopStatusBar();
 
-            var legend = lens switch
+            var legend = activeOps.Length > 0 ? "点战役进度条查看前线 · 点我方地区调防 · 滚轮缩放，拖动平移" : lens switch
             {
                 WorldMapLens.Diplomacy => "青色 商贸伙伴 · 琥珀 禁运 · 红色 交战 · 红点 联防阵线 · 灰绿 中立",
                 WorldMapLens.Military => "金色 我方控制 · 红色 可直接进攻 · 脉动弧 激战推进 · 条纹 占领区",
@@ -683,8 +689,9 @@ public sealed partial class WorldMapCanvas : Control
         int atWar = WorldMapEngine.GetAtWarNations(state).Length;
         int coalition = WorldMapEngine.GetCoalitionMembers(state).Length;
         int embargo = state.NationRelations.Count(kv => kv.Key != WorldMapEngine.PlayerNationCode && kv.Value == WorldDiplomaticStatus.Embargoed);
-        string metrics = $"战役 {playerOps}/{WorldMapEngine.MaxConcurrentPlayerOps}  ·  交战 {atWar} 国  ·  联防 {coalition} 国  ·  禁运 {embargo} 国";
-        DrawString(font, new(274, 20), metrics, HorizontalAlignment.Left, 360, 12, ThemeTokens.PaperLight);
+        int counter = WorldMapEngine.GetActiveOperations(state).Length - playerOps;
+        string metrics = $"进攻 {playerOps}/{WorldMapEngine.MaxConcurrentPlayerOps}  ·  反扑 {counter}  ·  交战 {atWar} 国  ·  联防 {coalition} 国  ·  禁运 {embargo} 国";
+        DrawString(font, new(274, 20), metrics, HorizontalAlignment.Left, 420, 12, ThemeTokens.PaperLight);
 
         var recent = WorldMapEngine.GetRecentReactions(state);
         var latestRx = recent.LastOrDefault(r => r.IsSevere && r.Day == state.CurrentDay) ?? recent.LastOrDefault();
@@ -697,6 +704,7 @@ public sealed partial class WorldMapCanvas : Control
 
     private void DrawOperationLabels(ActiveWorldOperation[] operations)
     {
+        operationLabels.Clear();
         if (operations.Length == 0) return;
         var reserved = labels.Values.Select(r => r.Grow(5)).ToList();
         var bounds = new Rect2(4, 34, Size.X - 8, Size.Y - 72);
@@ -718,6 +726,7 @@ public sealed partial class WorldMapCanvas : Control
                 var accent = op.IsPlayerAttack && op.SupplyDelayDays == 0 ? ThemeTokens.GoldBright : ThemeTokens.Alert;
                 DrawLine(pt, new Vector2(pt.X, y < 0 ? rect.End.Y : rect.Position.Y), new Color(accent, .6f), 1, true);
                 DrawOperationBar(rect, op, text, accent);
+                operationLabels[target.Id] = rect;
                 reserved.Add(rect.Grow(4));
                 break;
             }
@@ -925,13 +934,19 @@ public sealed partial class WorldMapCanvas : Control
         }
     }
 
+    private bool LabelSpaceFree(Rect2 area) =>
+        !labels.Values.Any(r => r.Intersects(area)) && !operationLabels.Values.Any(r => r.Intersects(area))
+        && !unitLabels.Values.Any(r => r.Intersects(area));
+
     private void DrawStationedFormations(Rect2 frame)
     {
+        unitLabels.Clear();
         if (state == null) return;
         // Map LOD: at macro zoom (< 1.35x) outside Military lens, only show actively deployed/combat formations
         // (avoid crowding the macro China label); zooming in or switching to Military lens reveals all 7 units!
         bool showAll = camZoom >= 1.35f || lens == WorldMapLens.Military;
         var visible = WorldMapEngine.GetFormations(state)
+            .Where(f => f.Id != state.Fleet?.UnitId)
             .Where(f => showAll || !string.IsNullOrEmpty(f.AssignedOpId) || f.RegionId != "CHN_EAST" && !f.RegionId.StartsWith("CHN_", StringComparison.Ordinal))
             .GroupBy(f => f.RegionId, StringComparer.Ordinal);
         foreach (var grp in visible)
@@ -941,24 +956,37 @@ public sealed partial class WorldMapCanvas : Control
             var center = WorldToScreen(NormToWorld(reg.CenterX, reg.CenterY));
             if (!frame.HasPoint(center)) continue;
             var list = grp.ToArray();
-            float startX = center.X - (list.Length * 26f) * 0.5f;
-            float y = center.Y + (reg.Id == "CHN_EAST" ? 22f : 14f);
+            float width = list.Length * 30f - 3f;
+            float startX = Mathf.Clamp(center.X - width / 2f, 5, Size.X - width - 5);
+            Rect2 strip = default;
+            foreach (float dy in new float[] { 16, -36, 39, -59, 62 })
+            {
+                var candidate = new Rect2(startX, center.Y + dy, width, 19);
+                if (candidate.Position.Y < 35 || candidate.End.Y > Size.Y - 35 || !LabelSpaceFree(candidate.Grow(3))) continue;
+                strip = candidate;
+                break;
+            }
+            if (strip.Size.X == 0) continue;
+            unitLabels[reg.Id] = strip;
+            float y = strip.Position.Y;
+            if (Math.Abs(y - center.Y) > 37)
+                DrawLine(center, new Vector2(center.X, y > center.Y ? y : strip.End.Y), new Color("ead7af99"), 1, true);
             for (int i = 0; i < list.Length; i++)
             {
                 var f = list[i];
-                bool busy = !string.IsNullOrEmpty(f.AssignedOpId);
+                bool busy = !string.IsNullOrEmpty(f.AssignedOpId) || WorldMapEngine.IsDefending(state, f);
                 Color badgeCol = f.Domain switch
                 {
                     MilitaryDomain.Ground => ThemeTokens.Gold,
                     MilitaryDomain.Air => new Color("74c7ec"),
                     _ => ThemeTokens.Mint
                 };
-                var box = new Rect2(startX + i * 26f, y, 23f, 15f);
+                var box = new Rect2(startX + i * 30f, y, 27f, 19f);
                 DrawRect(box, new Color("0a1e23ea"));
                 DrawRect(box, busy ? ThemeTokens.Alert : badgeCol, false, busy ? 1.5f : 1f);
-                DrawString(font, new(box.Position.X, box.Position.Y + 10.5f), f.Id, HorizontalAlignment.Center, 23f, 9, busy ? ThemeTokens.GoldBright : badgeCol);
+                DrawString(font, new(box.Position.X, box.Position.Y + 13f), f.Id, HorizontalAlignment.Center, 27f, 12, busy ? ThemeTokens.GoldBright : badgeCol);
                 // Micro Org bar along bottom edge
-                float orgW = Math.Clamp(f.Org / 100f, 0f, 1f) * 19f;
+                float orgW = Math.Clamp(f.Org / 100f, 0f, 1f) * 23f;
                 DrawRect(new Rect2(box.Position.X + 2f, box.End.Y - 2.5f, orgW, 1.8f), f.Org >= 70 ? ThemeTokens.Mint : ThemeTokens.Amber);
             }
         }
@@ -975,7 +1003,9 @@ public sealed partial class WorldMapCanvas : Control
             string chip = r.OilYield >= 25 && r.IndustryYield >= 60
                 ? $"油{r.OilYield} 工{r.IndustryYield}"
                 : r.OilYield >= 25 ? $"油 {r.OilYield}" : $"工 {r.IndustryYield}";
-            DrawPillLabel(pt + new Vector2(0, 26f), chip, r.OilYield >= 50 ? ThemeTokens.Gold : ThemeTokens.Dim);
+            var chipCenter = pt + new Vector2(0, 26f);
+            if (!LabelSpaceFree(new Rect2(chipCenter - new Vector2(40, 11), new Vector2(80, 22)))) continue;
+            DrawPillLabel(chipCenter, chip, r.OilYield >= 50 ? ThemeTokens.Gold : ThemeTokens.Dim);
         }
     }
 

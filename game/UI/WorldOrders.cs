@@ -15,10 +15,10 @@ public sealed partial class WorldOrders : Panel
     private readonly Button[] shortcuts;
     private WorldMapState state = null!;
     private string region = "", target = "";
-    private string? pending, lesson, nextDeployFormationId;
+    private string? pending, lesson;
     private WorldSupplyCost available;
     public event Action<string, string, string>? Confirmed;
-    public event Action<string, string>? FormationRedeployRequested;
+    public event Action<string>? DeploymentRequested;
     public event Action? Previewed;
     public event Action? ContractRequested;
     public event Action? DiplomacyRequested;
@@ -48,7 +48,11 @@ public sealed partial class WorldOrders : Panel
         [
             Order("燃油合同", 8, 178, 92, () => ContractRequested?.Invoke()),
             Order("七国交涉", 107, 178, 92, () => DiplomacyRequested?.Invoke()),
-            Order("军务部署", 206, 178, 92, () => MilitaryRequested?.Invoke())
+            Order("军务部署", 206, 178, 92, () =>
+            {
+                if (Occupied) DeploymentRequested?.Invoke(region);
+                else MilitaryRequested?.Invoke();
+            })
         ];
         homePrompt = ThemeTokens.MakeLabel(this,
             "本土与实控防区指挥",
@@ -56,11 +60,7 @@ public sealed partial class WorldOrders : Panel
         homeGarrisonLabel = ThemeTokens.MakeLabel(this,
             "",
             10, 30, 286, 32, 11, ThemeTokens.Mint, font, HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
-        redeployBtn = Order("调遣空闲编队驻防此区", 8, 66, 290, () =>
-        {
-            if (!string.IsNullOrEmpty(nextDeployFormationId))
-                FormationRedeployRequested?.Invoke(nextDeployFormationId, region);
-        });
+        redeployBtn = Order("选择编队调防", 8, 61, 290, () => DeploymentRequested?.Invoke(region));
     }
 
     private bool AtWar => state.NationRelations.GetValueOrDefault(target) == WorldDiplomaticStatus.AtWar;
@@ -118,23 +118,18 @@ public sealed partial class WorldOrders : Panel
         {
             var regDef = atlas.Region(region);
             var forms = WorldMapEngine.GetFormations(state);
-            var stationed = forms.Where(f => f.RegionId == region).ToArray();
-            homePrompt.Text = $"我方实控防区  ·  {regDef.Name}";
+            var stationed = forms.Where(f => WorldMapEngine.IsStationed(state, f, region)).ToArray();
+            homePrompt.Text = $"驻防兵力 {WorldMapEngine.GarrisonPower(atlas, state, region)}  ·  {regDef.Name}";
             homeGarrisonLabel.Text = stationed.Length > 0
-                ? "驻防编队：" + string.Join("、", stationed.Select(f => $"{f.Id}({f.Org}%)"))
-                : "当前无常驻编队 · 可一键调防空闲主力进驻";
-
-            var candidate = forms.FirstOrDefault(f =>
-                string.IsNullOrEmpty(f.AssignedOpId)
-                && f.RegionId != region
-                && (f.Domain != MilitaryDomain.Sea || regDef.IsCoastal));
-            nextDeployFormationId = candidate?.Id;
-            redeployBtn.Disabled = candidate == null;
-            redeployBtn.Text = candidate != null
-                ? $"调遣 {candidate.Name} ({candidate.Id}) 驻防此区 →"
-                : "所有兼容空闲编队均已驻防本区";
-            ThemeTokens.StyleButton(redeployBtn, primary: candidate != null && stationed.Length == 0);
+                ? "部队   " + string.Join("  ", stationed.Select(f => f.Id))
+                : "仅有基础守备，暂无常驻编队";
+            int countReady = forms.Count(f => WorldMapEngine.TransferBlock(state, f, regDef) == null);
+            redeployBtn.Text = $"选择编队调防  ·  可调入 {countReady} 支";
+            ThemeTokens.StyleButton(redeployBtn, primary: countReady > 0 && stationed.Length == 0);
         }
+        if (lesson == "deploy") shortcuts[2].Visible = !reviewing;
+        shortcuts[2].Text = Occupied ? "调防增援" : "军务部署";
+        ThemeTokens.StyleButton(shortcuts[2], primary: Occupied && (lesson == "deploy" || ActiveOpOnRegion != null));
 
         bool embargo = state.NationRelations.GetValueOrDefault(target) == WorldDiplomaticStatus.Embargoed;
         bool partner = state.NationRelations.GetValueOrDefault(target) is WorldDiplomaticStatus.TradePartner or WorldDiplomaticStatus.Allied;
@@ -219,7 +214,7 @@ public sealed partial class WorldOrders : Panel
         {
             strike.Disabled = est?.AttackPower <= 0 || !Allows("strike_region");
             int days = est?.TotalDays ?? 6;
-            strike.Text = $"进攻  ·  {atlas.Region(region).Name}（预计{days}日）";
+            strike.Text = est?.BlockedReason ?? $"进攻  ·  {atlas.Region(region).Name}（预计{days}日）";
         }
 
         ThemeTokens.StyleButton(trade, primary: lesson == "trade");
@@ -236,10 +231,11 @@ public sealed partial class WorldOrders : Panel
             note.Text = lesson switch
             {
                 "advance" => $"当前可用燃油 {available.Fuel}，工业品 {available.Goods}。\n军需在民用基础交通之后扣除。",
+                "deploy" => $"当前驻防 {WorldMapEngine.GarrisonPower(atlas, state, region)}。调防后立即守备，组织度下降 {WorldMapEngine.RedeployOrgCost}，需整备 {WorldMapEngine.RedeployDays} 日才能出击。",
                 "select" => "试着点击日本或澳大利亚。",
                 "trade" => "协定有效时不能重复签约。",
                 "declare_war" => "宣战会中止贸易、触发 2 日展开并引发各国反应。",
-                "strike_region" => "进攻分多日阶段推进，不会一日克敌。",
+                "strike_region" => "陆路投入陆军和空军，跨海投入陆军和海军。作战后的编队需要休整。",
                 _ => "点上方「停战谈判」，再选择停战条件。"
             };
             return;
@@ -278,7 +274,8 @@ public sealed partial class WorldOrders : Panel
                 var cost = WorldSupplyCost.For(atlas.Region(region), opHere.OriginRegionId);
                 string tip = opHere.IsPlayerAttack
                     ? $"每日油 {cost.Fuel} / 工 {cost.Goods}，连续断供 {WorldMapEngine.SupplyDelayLimit} 日撤退"
-                    : "结束其他攻势可加强驻防，或尝试停战。";
+                    : $"驻防 {WorldMapEngine.GarrisonPower(atlas, state, region)} 对敌 {state.NationStrength[target]}  ·  点「调防增援」";
+                if (opHere.SupplyDelayDays > 0) tip = $"断供 {opHere.SupplyDelayDays}/{WorldMapEngine.SupplyDelayLimit} 日，需油 {cost.Fuel}、工 {cost.Goods}";
                 note.Text = $"{tag} {opHere.DaysElapsed}/{opHere.TotalDays}  ·  {opHere.CurrentPhaseLabel}\n我方损失 {mine}  /  敌军损失 {enemy}    +1日 查看战况\n{tip}";
             }
             else
@@ -287,7 +284,11 @@ public sealed partial class WorldOrders : Panel
                 int th = WorldMapEngine.GetNationThreat(state, target);
                 bool inCoal = WorldMapEngine.IsInCoalition(state, target);
                 string statusHint = inCoal ? "【联防成员】" : "";
-                if (AtWar)
+                if (Occupied)
+                    note.Text = $"驻防兵力 {WorldMapEngine.GarrisonPower(atlas, state, region)}  ·  点「调防增援」加强防守。\n归还本区将撤走驻军并取消从这里发起的攻势。";
+                else if (AtWar && prepLeft == 0 && est?.BlockedReason is { } blocked)
+                    note.Text = $"{blocked}。需要空闲、已完成调防且战备达到 {WorldMapEngine.MinAttackReadiness}% 的部队。";
+                else if (AtWar)
                 {
                     note.Text = prepLeft > 0
                         ? $"战前动员展开中（还需 {prepLeft} 日，D{WorldMapEngine.GetWarReadyDay(state, target)} 可进攻）。\n请推进时间完成展开，或先点击停战谈判。"
@@ -315,7 +316,7 @@ public sealed partial class WorldOrders : Panel
         int fuel = cost.Fuel * est.TotalDays, goods = cost.Goods * est.TotalDays;
         string risk = available.Fuel < fuel || available.Goods < goods ? "现存不足全程" :
             est.AttackPower <= est.DefensePower ? "强攻风险高" : "兵力占优";
-        return $"{atlas.Region(est.OriginRegionId).Name}出发 · {est.AssaultMode} {est.TotalDays}日\n" +
+        return $"{est.GroundId} + {est.SupportId}   {atlas.Region(est.OriginRegionId).Name} · {est.TotalDays}日\n" +
             $"每日油 {cost.Fuel} / 工 {cost.Goods}   合计 {fuel} / {goods}\n" +
             $"可用 {available.Fuel} / {available.Goods}   {risk}\n" +
             $"前线 {est.AttackPower} 对 {est.DefensePower}   估损 我 {est.EstAttackerLoss} / 敌 {est.EstDefenderLoss}";

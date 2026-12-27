@@ -36,7 +36,7 @@ public sealed partial class MilitaryView : Panel
     private readonly Button btnCommit;
 
     public event Action<MilitaryDirective>? DirectiveCommitted;
-    public event Action<string, string>? FormationRedeployRequested;
+    public event Action<string>? FormationRedeployRequested;
     public event Action? CloseRequested;
 
     public MilitaryView(Font font, Texture2D baihuPortrait)
@@ -59,7 +59,7 @@ public sealed partial class MilitaryView : Panel
         var rosterBox = new Panel { Position = new(22, 68), Size = new(574, 272) };
         rosterBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(rosterBox);
-        var rosterTip = ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（点击空闲编队可快速轮换驻防前沿战区 · 显示实时组织度/完好度）", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
+        var rosterTip = ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（点击空闲编队选择调防目的地 · 显示实时组织度/完好度）", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
         rosterTip.MouseFilter = MouseFilterEnum.Stop;
         rosterTip.TooltipText = "编队四维指标：感(侦察预警) · 协(指挥协同) · 效(打击效能) · 防(生存防护)\n组织度耗尽需后方轮换休整；完好度低于阈值需进坞大修并消耗精密控制件。";
         rosterWidget = new FormationRosterWidget(font) { Position = new(10, 32), Size = new(554, 232) };
@@ -168,14 +168,7 @@ public sealed partial class MilitaryView : Panel
         var wm = session.EnsureWorldMap(atlas);
         var f = WorldMapEngine.GetFormations(wm).FirstOrDefault(x => x.Id == formationId);
         if (f == null || !string.IsNullOrEmpty(f.AssignedOpId)) return;
-        var owned = WorldMapEngine.GetControlledRegions(atlas, wm, WorldMapEngine.PlayerNationCode)
-            .Where(r => f.Domain != MilitaryDomain.Sea || r.IsCoastal)
-            .OrderBy(r => r.Id, StringComparer.Ordinal)
-            .ToArray();
-        if (owned.Length <= 1) return;
-        int curIdx = Array.FindIndex(owned, r => r.Id == f.RegionId);
-        var nextReg = owned[(curIdx + 1) % owned.Length];
-        FormationRedeployRequested?.Invoke(formationId, nextReg.Id);
+        FormationRedeployRequested?.Invoke(formationId);
     }
 
     private void RefreshView()

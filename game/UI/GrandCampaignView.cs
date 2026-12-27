@@ -18,6 +18,7 @@ public sealed partial class GrandCampaignView : Panel
     private CampaignSession? session;
 
     private readonly Label headerMeta;
+    private readonly Panel timeBar, previewBar;
     private readonly GrandMetricsWidget metricsWidget;
     private readonly GrandTrendChartWidget trendWidget;
     private readonly Control ledgerPane, projectsPane;
@@ -61,7 +62,7 @@ public sealed partial class GrandCampaignView : Panel
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
 
         // Multi-scale time bar
-        var bar = new Panel { Position = new(22, 68), Size = new(1086, 42) };
+        var bar = timeBar = new Panel { Position = new(22, 68), Size = new(1086, 42) };
         bar.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0f2b30"), ThemeTokens.BrassLine, 6, 1));
         AddChild(bar);
         ThemeTokens.MakeLabel(bar, "多尺度连续推演：", 14, 9, 114, 24, 12, ThemeTokens.Gold, font);
@@ -73,6 +74,13 @@ public sealed partial class GrandCampaignView : Panel
         btnTo1949 = ThemeTokens.MakeButton(bar, "推演至 1949 年底", 648, 7, 152, 28, 12, font, () => AdvanceRequested?.Invoke(5200, false), primary: true);
         btnSandbox1950 = ThemeTokens.MakeButton(bar, "切入 1950+ 无限沙盒", 812, 7, 164, 28, 11, font, () => EnableSandboxRequested?.Invoke());
         ThemeTokens.MakeButton(bar, "保存存档", 986, 7, 86, 28, 12, font, () => SaveRequested?.Invoke());
+
+        previewBar = new Panel { Position = bar.Position, Size = bar.Size };
+        previewBar.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.InkCard, ThemeTokens.BrassLine, 5));
+        AddChild(previewBar);
+        ThemeTokens.MakeLabel(previewBar, "首季规划预览    /    提前转入将结束首季调度，按今日库存接续，时间推进 1 日。", 14, 6, 724, 30, 14, ThemeTokens.GoldBright, font);
+        ThemeTokens.MakeButton(previewBar, "返回首季", 757, 5, 123, 32, 13, font, () => CloseRequested?.Invoke());
+        ThemeTokens.MakeButton(previewBar, "结束首季并转入续局", 893, 5, 182, 32, 13, font, () => AdvanceRequested?.Invoke(1, true));
 
         // Left Pane Tab Switcher: Coupled Ledger & Curve vs National Strategic Engineering Projects
         tabLedgerBtn = ThemeTokens.MakeButton(this, "耦合总账与曲线", 22, 118, 264, 28, 12, font, () =>
@@ -184,18 +192,20 @@ public sealed partial class GrandCampaignView : Panel
         bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
         bool at1949 = gc.Reached1949End && !sandbox;
         bool hasPending = gc.PendingDecision != null;
+        previewBar.Visible = !session.World.Complete && !session.InContinuation;
+        timeBar.Visible = !previewBar.Visible;
 
         headerMeta.Text = $"{gc.Date:yyyy / MM / dd}（第 {gc.Day:N0} 日） · {gc.WorldOrderTitle} · {(sandbox ? "无限沙盒" : "动态战役")}";
         headerMeta.AddThemeColorOverride("font_color", sandbox ? ThemeTokens.GoldBright : gc.Reached1949End ? ThemeTokens.Mint : ThemeTokens.Foreground);
 
-        btnStep7.Disabled = btnStep30.Disabled = btnStep90.Disabled = btnStep365.Disabled = btnNextEvt.Disabled = btnTo1949.Disabled = at1949;
+        btnStep7.Disabled = btnStep30.Disabled = btnStep90.Disabled = btnStep365.Disabled = btnNextEvt.Disabled = btnTo1949.Disabled = at1949 || hasPending;
         btnNextEvt.Text = hasPending ? "请先拍板右侧提案" : "推进至下个历史节点";
         btnTo1949.Text = sandbox ? "+3 年自由演化" : at1949 ? "已达 1949 年底" : "推演至 1949 年底";
-        string pendingTip = hasPending ? "右侧尚有待批复的历史危机或列强提案，建议先拍板再继续推进。" : "";
+        string pendingTip = hasPending ? "右侧尚有待批复的历史危机或列强提案，请先拍板再继续推进。" : "遇到需要批复的提案会暂停。";
         btnStep7.TooltipText = btnStep30.TooltipText = btnStep90.TooltipText = btnStep365.TooltipText = btnNextEvt.TooltipText = btnTo1949.TooltipText = pendingTip;
         ThemeTokens.StyleButton(btnSandbox1950, active: sandbox, primary: at1949);
 
-        int doneCount = gc.CompletedProjectIds?.Length ?? 0;
+        int doneCount = gc.CountBuiltNationalProjects();
         int activeCount = gc.ActiveProjects?.Length ?? 0;
         tabProjectsBtn.Text = activeCount > 0
             ? $"国家战略工程 ({doneCount}/6 · 在建{activeCount})"
@@ -229,7 +239,12 @@ public sealed partial class GrandCampaignView : Panel
         RenderPendingDecision(gc.PendingDecision, gc.Date);
         RenderChronicle(gc);
 
-        if (!string.IsNullOrEmpty(inlineNotice))
+        if (previewBar.Visible)
+        {
+            qilinBrief.Text = "查看工程不会扣款。建议先完成首季 90 天的供油和春耕目标。若选择提前转入，请先保存首季进度。";
+            qilinBrief.AddThemeColorOverride("font_color", ThemeTokens.Paper);
+        }
+        else if (!string.IsNullOrEmpty(inlineNotice))
         {
             qilinBrief.Text = inlineNotice;
             qilinBrief.AddThemeColorOverride("font_color", inlineNoticeAlert ? ThemeTokens.Alert : ThemeTokens.Mint);
@@ -317,6 +332,7 @@ public sealed partial class GrandCampaignView : Panel
             var active = gc.ActiveProjects?.FirstOrDefault(p => p.Id == def.Id);
             bool canAfford = gc.Goods >= def.GoodsCost && gc.Treasury >= def.TreasuryCost;
             bool slotFree = activeCount < NationalProjectCatalog.MaxConcurrentProjects;
+            bool ended = gc.Reached1949End && session?.StrategyDirective.Mode != VictoryMode.Sandbox;
 
             var card = new Panel { CustomMinimumSize = new(506, 56), Size = new(506, 56) };
             Color borderCol = done ? ThemeTokens.Mint : active != null ? ThemeTokens.GoldBright : ThemeTokens.BrassLine;
@@ -330,7 +346,9 @@ public sealed partial class GrandCampaignView : Panel
                 10, 39, 360, 14, 9, ThemeTokens.Dim, font);
 
             string pid = def.Id;
-            if (done)
+            if (previewBar.Visible)
+                ThemeTokens.MakeLabel(card, "续局开放", 380, 16, 118, 22, 12, ThemeTokens.Gold, font, HorizontalAlignment.Center);
+            else if (done)
             {
                 var badge = ThemeTokens.MakeLabel(card, "已竣工投产 ✓", 386, 16, 110, 22, 11, ThemeTokens.Mint, font, HorizontalAlignment.Center);
                 _ = badge;
@@ -346,8 +364,9 @@ public sealed partial class GrandCampaignView : Panel
             {
                 var btn = ThemeTokens.MakeButton(card, "立项开工", 392, 12, 104, 32, 11, font,
                     () => ProjectStartRequested?.Invoke(pid), primary: canAfford && slotFree);
-                btn.Disabled = !canAfford || !slotFree;
-                if (!slotFree) btn.TooltipText = "施工队列已满（最多同时 2 项）";
+                btn.Disabled = ended || !canAfford || !slotFree;
+                if (ended) { btn.Text = "沙盒开放"; btn.TooltipText = "转入沙盒后可继续建设"; }
+                else if (!slotFree) btn.TooltipText = "施工队列已满（最多同时 2 项）";
                 else if (!canAfford) btn.TooltipText = $"需要工业品 {def.GoodsCost:N0}、财政 {def.TreasuryCost:N0}";
             }
         }

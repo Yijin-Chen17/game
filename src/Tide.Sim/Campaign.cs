@@ -13,6 +13,8 @@ public sealed partial class Campaign
     public Shipment[] InTransit => transit.ToArray();
     public string? ActiveContract => signed?.Id;
     public int FleetBusyThrough { get; private set; }
+    public FleetDuty? FleetAt(int day) => day > 0 && day <= FleetBusyThrough
+        ? new FleetDuty(rescue ? "S2" : "S1", FleetBusyThrough) : null;
     public DateOnly? ExpectedArrival => signed?.Arrival;
     public int Trust => trust;
     public int Crisis => crisis;
@@ -61,7 +63,7 @@ public sealed partial class Campaign
 
     public DayReport Step(DayPolicy? policy = null) => Step(policy, null);
 
-    internal DayReport Step(DayPolicy? policy, Action? settleOperations)
+    internal DayReport Step(DayPolicy? policy, Action? settleOperations, WorldMapState? map = null)
     {
         if (Complete) throw new InvalidOperationException("本期已封账");
         policy ??= new();
@@ -72,7 +74,7 @@ public sealed partial class Campaign
         entries.Clear();
         Day++;
         entries.Add(new(Phase.Morning,"CN",$"第 {Day} 日"));
-        Orders();
+        Orders(map);
         var supply = Produce(policy);
         var demand = R.Refining + Scenario.NetBudget(Day,supply.Electric);
         var grainGap = 0;
@@ -126,7 +128,7 @@ public sealed partial class Campaign
         entries.Add(new(phase,w.Id,reason,item,delta,reference));
     }
 
-    private void Orders()
+    private void Orders(WorldMapState? map)
     {
         void Log(string note) => entries.Add(new(Phase.Orders,"CN",note));
         if (Day==1)
@@ -157,20 +159,22 @@ public sealed partial class Campaign
         if(Day==R.SailDay && signed!=null)
         {
             int fee=crisis>=R.CrisisThreshold?R.CrisisFee:R.EscortFee;
-            bool escort=Plan.Escort && Port.Available(Cargo.Fuel)>=fee;
+            bool ready = WorldMapEngine.CanDispatchFleet(map, "S1", Day);
+            bool escort=Plan.Escort && ready && Port.Available(Cargo.Fuel)>=fee;
             int due=signed.Arrival.DayNumber-Scenario.Start.DayNumber+1;
             if(escort)
             {
                 Move(Phase.Orders,Port,Cargo.Fuel,-fee,"预付护航","SEA-01");
                 FleetBusyThrough=due;
             }
+            else if (Plan.Escort && !ready) Log("S1 正执行任务或尚未整备，油船改按常规货量启航，未扣护航费");
             else Log(Plan.Escort?"护航燃油不足，舰队留港":"舰队留港");
             transit.Add(new(++nextBatch,"SEA-01",Cargo.Fuel,escort?R.EscortCargo:R.RegularCargo,
                 "O","S","S",Day,due,true));
         }
         if(Day==R.RescueDay)
         {
-            rescue=Plan.Rescue && Day>FleetBusyThrough;
+            rescue=Plan.Rescue && Day>FleetBusyThrough && WorldMapEngine.CanDispatchFleet(map, "S2", Day);
             if(rescue) FleetBusyThrough=Day+2;
             Log(rescue?"舰队近海救援":"民船接力");
         }

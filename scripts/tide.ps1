@@ -76,6 +76,11 @@ switch ($Task) {
         Invoke-Build
         & $GodotExe --editor --language en --path game
     }
+    "audit-ui" {
+        Invoke-Build
+        & $GodotHeadless --headless --path game --quit-after 400 -- --audit-ui
+        if ($LASTEXITCODE -ne 0) { throw "Godot UI audit failed ($LASTEXITCODE)" }
+    }
     "smoke" {
         Invoke-Build
         & $GodotHeadless --headless --path game --quit-after 60 -- --smoke
@@ -85,6 +90,7 @@ switch ($Task) {
         "capture","capture-m2","capture-m3","capture-telegram","capture-epilogue",
         "capture-council","capture-inbox","capture-cabinet","capture-saves","capture-mods",
         "capture-diplomacy","capture-military","capture-governance","capture-vision",
+        "capture-opening","capture-worldmap","capture-deployment","capture-mainmenu","capture-tutorial",
         "capture-theater","capture-grand","capture-grand-crisis","capture-grand-epilogue","capture-playtest","capture-prologue","capture-cabinet-lore"
     ) } {
         Invoke-Build

@@ -123,8 +123,8 @@ public static class SaveStore
             session.BranchLabel,
             DateTimeOffset.UtcNow,
             session.Scenario.Id,
-            rev.Day,
-            session.World.CurrentDate,
+            session.StrategicDay,
+            session.GrandCampaign?.Date ?? session.World.CurrentDate,
             rev.Phase,
             rev.Sequence,
             mode);
@@ -217,9 +217,9 @@ public static class SaveStore
                 return new(path, PreflightStatus.Corrupted, null, "存档关键数据块缺失。", hasBackup);
 
             string expectedHash = ComputeIntegrityHash(doc.Header, doc.ContentLock, doc.Session);
-            // Pre-war v2 files stored only five world fields. Verify the original signed shape
-            // before deserialization defaults add the new calendar and operation fields.
-            if (root["session"]?["worldMap"] is JsonObject map && !map.ContainsKey("currentDay"))
+            // Older v2 saves predate optional campaign, formation and command fields.
+            // Verify the actual on-disk representation before default values were filled in.
+            if (!string.Equals(expectedHash, doc.IntegrityHash, StringComparison.OrdinalIgnoreCase))
             {
                 var original = JsonSerializer.Serialize(new
                 {
