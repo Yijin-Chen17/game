@@ -27,12 +27,15 @@ public sealed partial class GrandCampaignView : Panel
     private readonly ScrollContainer chronicleScroll;
     private readonly VBoxContainer chronicleBox;
     private readonly Label qilinBrief;
-    private readonly Button btnStep7, btnStep30, btnStep90, btnStep365, btnNextEvt, btnTo1949, btnSandbox1950;
+    private readonly Button btnStep7, btnStep30, btnStep90, btnStep365, btnNextEvt, btnTo1949, btnSandbox1950, btnOpenEpilogue;
+    private readonly System.Collections.Generic.Dictionary<string, Button> projectBtns = new(StringComparer.Ordinal);
     private string? inlineNotice;
     private bool inlineNoticeAlert;
 
     public event Action<int, bool>? AdvanceRequested;
     public event Action<string>? DecisionChosen;
+    public event Action<string>? ProjectLaunched;
+    public event Action? OpenGrandEpilogueRequested;
     public event Action? EnableSandboxRequested;
     public event Action? SaveRequested;
     public event Action? CloseRequested;
@@ -43,13 +46,13 @@ public sealed partial class GrandCampaignView : Panel
         this.topology = topology;
         this.portraits = portraits;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 35;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024fa"), ThemeTokens.Gold, 8, 2, 20, new(0, 6)));
 
-        ThemeTokens.MakeLabel(this, "第 07–08 阶段  /  1936–1949 跨系统耦合大战略", 22, 12, 340, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "中长期国家经略  /  1936–1949 跨系统耦合", 22, 12, 340, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "十四年大战略续局与动态编年史", 22, 30, 360, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 380, 36, 688, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -79,9 +82,23 @@ public sealed partial class GrandCampaignView : Panel
         var leftBot = new Panel { Position = new(22, 334), Size = new(540, 232) };
         leftBot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(leftBot);
-        ThemeTokens.MakeLabel(leftBot, "1936–1949+ 多年度国力演化曲线（满意度 · 民生覆盖 · 燃油 · 备件）", 14, 8, 512, 20, 11, ThemeTokens.Gold, font);
-        trendWidget = new GrandTrendChartWidget(font) { Position = new(12, 32), Size = new(516, 192) };
+        ThemeTokens.MakeLabel(leftBot, "1936–1949+ 多年度国力演化曲线（满意度 · 民生覆盖 · 燃油 · 备件）", 14, 6, 512, 18, 11, ThemeTokens.Gold, font);
+        trendWidget = new GrandTrendChartWidget(font) { Position = new(12, 26), Size = new(516, 146) };
         leftBot.AddChild(trendWidget);
+
+        // Four Strategic National Projects quick-build strip tucked cleanly below trend chart
+        leftBot.AddChild(new ColorRect { Position = new(12, 175), Size = new(516, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
+        ThemeTokens.MakeLabel(leftBot, "四大国家工程：", 12, 181, 88, 22, 10, ThemeTokens.Gold, font);
+        for (int i = 0; i < GrandProjectCatalog.All.Length; i++)
+        {
+            var proj = GrandProjectCatalog.All[i];
+            string pid = proj.Id;
+            var pb = ThemeTokens.MakeButton(leftBot, proj.ShortName, 94 + i * 109, 181, 104, 24, 10, font, () => ProjectLaunched?.Invoke(pid));
+            pb.TooltipText = $"{proj.Title}\n成本：财政 {proj.TreasuryCost:N0} · 工业品 {proj.GoodsCost:N0} · 燃油 {proj.FuelCost:N0}\n实效：{proj.EffectSummary}";
+            projectBtns[pid] = pb;
+        }
+        btnOpenEpilogue = ThemeTokens.MakeButton(leftBot, "阅览 1949 时代终章史册 →", 12, 208, 516, 20, 10, font, () => OpenGrandEpilogueRequested?.Invoke());
+        btnOpenEpilogue.Visible = false;
 
         // Right Pane: Interactive Crisis / AI Proposal Card + Archival Parchment Chronicle
         var rightSheet = new Panel { Position = new(574, 120), Size = new(534, 446) };
@@ -157,6 +174,22 @@ public sealed partial class GrandCampaignView : Panel
         string pendingTip = hasPending ? "右侧尚有待批复的历史危机或列强提案，建议先拍板再继续推进。" : "";
         btnStep7.TooltipText = btnStep30.TooltipText = btnStep90.TooltipText = btnStep365.TooltipText = btnNextEvt.TooltipText = btnTo1949.TooltipText = pendingTip;
         ThemeTokens.StyleButton(btnSandbox1950, active: sandbox, primary: at1949);
+
+        foreach (var proj in GrandProjectCatalog.All)
+        {
+            var pb = projectBtns[proj.Id];
+            bool done = gc.HasProject(proj.Id);
+            bool afford = gc.Treasury >= proj.TreasuryCost && gc.Goods >= proj.GoodsCost && gc.Fuel >= proj.FuelCost;
+            pb.Text = done ? $"✓ {proj.ShortName}" : proj.ShortName;
+            pb.Disabled = done || !afford;
+            ThemeTokens.StyleButton(pb, active: done);
+        }
+        btnOpenEpilogue.Visible = gc.Reached1949End;
+        if (gc.Reached1949End)
+        {
+            ThemeTokens.StyleButton(btnOpenEpilogue, active: false, primary: true);
+            trendWidget.Size = new(516, 146);
+        }
 
         metricsWidget.SetState(gc);
         var chartSeries = gc.YearlyHistory.ToList();
@@ -253,16 +286,19 @@ public sealed partial class GrandCampaignView : Panel
         foreach (var child in chronicleBox.GetChildren()) child.QueueFree();
         foreach (var ev in gc.Chronicle.Reverse())
         {
-            var card = new Panel { CustomMinimumSize = new(492, 86), Size = new(492, 86), ClipContents = true };
+            bool longTitle = ev.Title.Length > 24;
+            int cardH = longTitle ? 104 : 88;
+            var card = new Panel { CustomMinimumSize = new(492, cardH), Size = new(492, cardH), ClipContents = true };
             card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(
                 ev.IsAlert ? new Color("f4dfd6") : new Color("ebe0c6"),
                 ev.IsAlert ? ThemeTokens.Vermilion : ThemeTokens.PaperBorder, 4, 1));
             chronicleBox.AddChild(card);
 
-            ThemeTokens.MakeLabel(card, $"{ev.Date:yyyy-MM-dd}  ·  {ev.EraTag}", 10, 5, 220, 16, 10,
+            ThemeTokens.MakeLabel(card, $"{ev.Date:yyyy-MM-dd}  ·  {ev.EraTag}", 10, 5, 260, 16, 10,
                 ev.IsAlert ? ThemeTokens.Vermilion : new Color("1f6b56"), font);
-            ThemeTokens.MakeLabel(card, ev.Title, 10, 22, 472, 20, 12, ThemeTokens.PaperInk, font);
-            ThemeTokens.MakeLabel(card, $"{ev.Cause} {ev.Impact}", 10, 44, 472, 38, 10, ThemeTokens.PaperMuted, font,
+            ThemeTokens.MakeLabel(card, ev.Title, 10, 22, 472, longTitle ? 36 : 20, 12, ThemeTokens.PaperInk, font,
+                HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+            ThemeTokens.MakeLabel(card, $"{ev.Cause} {ev.Impact}", 10, longTitle ? 60 : 44, 472, 38, 10, ThemeTokens.PaperMuted, font,
                 HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
         }
     }

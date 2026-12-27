@@ -42,13 +42,13 @@ public sealed partial class VisionArchiveView : Panel
     {
         this.font = font;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 34;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
-        ThemeTokens.MakeLabel(this, "历史演化与战略愿景  /  GDD 05 · 08", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "未来档案馆  /  动态历史演化与国家愿景", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "未来档案馆与自由战略目标", 22, 30, 340, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 350, 36, 718, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -58,7 +58,9 @@ public sealed partial class VisionArchiveView : Panel
         left.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(left);
 
-        ThemeTokens.MakeLabel(left, "未来档案馆逐条有效性核验（不按年份写死，只看本局实际前提）", 14, 10, 508, 18, 11, ThemeTokens.Gold, font);
+        var archTip = ThemeTokens.MakeLabel(left, "未来档案馆逐条有效性核验（不按年份写死，只看本局实际前提）", 14, 10, 508, 18, 11, ThemeTokens.Gold, font);
+        archTip.MouseFilter = MouseFilterEnum.Stop;
+        archTip.TooltipText = "每条原历史档案保留原始前提，依据当前外交暴露、封锁与军力对比动态重评：\n条件仍在 / 走向未定 / 前提消失 / 情报不足。";
         archiveWidget = new ArchiveListWidget(font) { Position = new(14, 34), Size = new(508, 224) };
         left.AddChild(archiveWidget);
 
@@ -229,7 +231,8 @@ internal sealed partial class ArchiveListWidget(Font font) : Control
             DrawString(font, new Vector2(112, y + 14), $"{a.Title} ({a.OriginalDate})", HorizontalAlignment.Left, 180, 11, ThemeTokens.PaperLight);
             string match = a.MinMatchPercent is int lo && a.MaxMatchPercent is int hi ? $"吻合 {lo}%–{hi}%" : "历史轨脱钩";
             DrawString(font, new Vector2(300, y + 14), match, HorizontalAlignment.Right, 200, 10, badgeCol);
-            DrawString(font, new Vector2(112, y + 29), a.Explanation, HorizontalAlignment.Left, 388, 10, ThemeTokens.Dim);
+            string expText = a.Explanation.Length > 35 ? a.Explanation[..34] + "…" : a.Explanation;
+            DrawString(font, new Vector2(112, y + 29), expText, HorizontalAlignment.Left, 388, 10, ThemeTokens.Dim);
         }
     }
 }

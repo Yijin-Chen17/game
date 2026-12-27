@@ -42,14 +42,14 @@ public sealed partial class MilitaryView : Panel
     {
         this.font = font;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 34;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
         // Top header
-        ThemeTokens.MakeLabel(this, "国防与现代军务  /  GDD 02 · 一对多平衡", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "国防与现代军务司  /  一对多平衡与战区档期", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "三军编队调度与多战区推演", 22, 30, 340, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 360, 36, 708, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -58,7 +58,9 @@ public sealed partial class MilitaryView : Panel
         var rosterBox = new Panel { Position = new(22, 68), Size = new(574, 272) };
         rosterBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(rosterBox);
-        ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（陆 3 · 空 2 · 海 2）——单挑保持代差，多线考验档期与换防", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
+        var rosterTip = ThemeTokens.MakeLabel(rosterBox, "现役七支现代编队（陆 3 · 空 2 · 海 2）——单挑保持代差，多线考验档期与换防", 14, 8, 546, 20, 11, ThemeTokens.Gold, font);
+        rosterTip.MouseFilter = MouseFilterEnum.Stop;
+        rosterTip.TooltipText = "编队四维指标：感(侦察预警) · 协(指挥协同) · 效(打击效能) · 防(生存防护)\n组织度耗尽需后方轮换休整；完好度低于阈值需进坞大修并消耗精密控制件。";
         rosterWidget = new FormationRosterWidget(font) { Position = new(10, 32), Size = new(554, 232) };
         rosterBox.AddChild(rosterWidget);
 

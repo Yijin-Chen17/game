@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using Tide.Sim;
 using Tide.Client.UI;
+using Tide.Client.Audio;
 
 namespace Tide.Client;
 
@@ -45,10 +46,18 @@ public partial class Main : Control
     private GrandCampaignView grandView = null!;
     private ModManagerView modManagerView = null!;
     private PlaytestGuideView playtestGuideView = null!;
-    private Button visionPillBtn = null!;
-    private Button theaterPillBtn = null!;
-    private Button grandQuickBtn = null!;
-    private Button guideQuickBtn = null!;
+    private SoundManager sound = null!;
+    private FeedbackOverlay feedbackOverlay = null!;
+    private ObjectiveHudWidget objectiveHud = null!;
+    private BureauNavBar bureauNavBar = null!;
+    private ColorRect bureauBackdrop = null!;
+    private PrologueView prologueView = null!;
+    private GrandEpilogueModal grandEpilogueModal = null!;
+    private Button bureauRailBtn = null!;
+    private Panel bureauAlertDot = null!;
+    private Button muteBtn = null!;
+    private int lastDeltaDay = -1, lastFuelSnap, lastGrainSnap, lastGoodsSnap;
+    private decimal lastSatSnap;
     private double lastStepMs;
     private EventModal eventModal = null!;
     private EpilogueView epilogueView = null!;
@@ -200,6 +209,9 @@ public partial class Main : Control
 
             var args = OS.GetCmdlineUserArgs();
             if (args.Contains("--smoke")) Smoke();
+            else if (args.Contains("--capture-prologue")) CapturePrologue();
+            else if (args.Contains("--capture-cabinet-lore")) CaptureCabinetLore();
+            else if (args.Contains("--capture-grand-epilogue")) CaptureGrandEpilogue();
             else if (args.Contains("--capture-playtest")) CapturePlaytest();
             else if (args.Contains("--capture-grand-crisis")) CaptureGrandCrisis();
             else if (args.Contains("--capture-grand")) CaptureGrand();
@@ -218,7 +230,11 @@ public partial class Main : Control
             else if (args.Contains("--capture-saves")) CaptureSaves();
             else if (args.Contains("--capture-m2")) CaptureM2();
             else if (args.Contains("--capture")) Capture();
-            else MaybeOpenPendingEvent();
+            else
+            {
+                // Normal player entry opens the atmospheric 1936.01.01 prologue first
+                prologueView.Open(instantReveal: false);
+            }
         }
         catch (Exception ex)
         {
@@ -300,6 +316,15 @@ public partial class Main : Control
         grandView = new GrandCampaignView(font, eastAsiaMap, cabinetPortraits);
         grandView.AdvanceRequested += OnGrandAdvance;
         grandView.DecisionChosen += OnGrandDecisionChosen;
+        grandView.ProjectLaunched += OnGrandProjectLaunched;
+        grandView.OpenGrandEpilogueRequested += () =>
+        {
+            if (session.GrandCampaign is { Active: true })
+            {
+                sound.Play(SfxKind.VictoryChord);
+                grandEpilogueModal.Open(NarrativeLore.BuildGrandEpilogue(session));
+            }
+        };
         grandView.EnableSandboxRequested += OnGrandEnableSandbox;
         grandView.SaveRequested += QuickSave;
         grandView.CloseRequested += () => SetDrawer(DrawerMode.None);
@@ -335,9 +360,55 @@ public partial class Main : Control
         playtestGuideView.CloseRequested += () => { playtestGuideView.Visible = false; Refresh(); };
         AddChild(playtestGuideView);
 
+        // Procedural audio engine (silent automatically in headless mode)
+        sound = new SoundManager();
+        AddChild(sound);
+
+        // Layer 1b: Subtle dimmed backdrop behind wide S6/S7/Cabinet overlays
+        bureauBackdrop = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new(1600, 900),
+            Color = new Color("03121696"),
+            Visible = false,
+            ZIndex = 28,
+            MouseFilter = MouseFilterEnum.Stop
+        };
+        AddChild(bureauBackdrop);
+
+        // Unified 6-Bureau top navigation bar
+        bureauNavBar = new BureauNavBar(font);
+        bureauNavBar.BureauSelected += NavigateFromGuide;
+        bureauNavBar.CloseAllRequested += () => SetDrawer(DrawerMode.None);
+        AddChild(bureauNavBar);
+
+        // Layer 1c: Always-visible collapsible Mission & Actionable Alert card
+        objectiveHud = new ObjectiveHudWidget(font);
+        objectiveHud.AlertClicked += OnObjectiveAlertClicked;
+        AddChild(objectiveHud);
+
         // Layer 3: Global Breakdown Tooltip Card
         tooltip = new TooltipCard(font);
         AddChild(tooltip);
+
+        // Layer 4: Global Toast Stack, KPI Floating Deltas & Crisis Vignette Pulse
+        feedbackOverlay = new FeedbackOverlay(font);
+        AddChild(feedbackOverlay);
+
+        // Layer 5: 1936.01.01 Opening Prologue Overlay & 1949 Grand Epilogue Modal
+        grandEpilogueModal = new GrandEpilogueModal(font, cabinetPortraits);
+        grandEpilogueModal.SaveRequested += QuickSave;
+        grandEpilogueModal.EnterSandboxRequested += OnGrandEnableSandbox;
+        AddChild(grandEpilogueModal);
+
+        prologueView = new PrologueView(font, portArt, train, terrain, cabinetPortraits);
+        prologueView.Finished += () =>
+        {
+            sound.Play(SfxKind.TelegramBeep);
+            MaybeOpenPendingEvent();
+            Refresh();
+        };
+        AddChild(prologueView);
     }
 
     private void BuildTopBar()
@@ -441,6 +512,17 @@ public partial class Main : Control
             var sb = ThemeTokens.MakeButton(clockBox, (s + 1).ToString(), 354 + s * 27, 8, 24, 29, 12, font, () => SetSpeed(s));
             speedBtns.Add(sb);
         }
+
+        // Mute / audio feedback pill tucked cleanly inside top bar
+        muteBtn = ThemeTokens.MakeButton(bar, "♪", 1044, 14, 34, 33, 14, font, () =>
+        {
+            bool muted = sound.ToggleMute();
+            muteBtn.Text = muted ? "×" : "♪";
+            ThemeTokens.StyleButton(muteBtn, active: !muted);
+            muteBtn.TooltipText = muted ? "已静音（点击开启音效）" : "音效已开启（点击静音）";
+        });
+        muteBtn.TooltipText = "音效已开启（点击静音）";
+        ThemeTokens.StyleButton(muteBtn, active: true);
     }
 
     private void BuildMilestoneStrip()
@@ -457,7 +539,9 @@ public partial class Main : Control
             (r.SowDay, "播种", DrawerMode.Dispatch)
         ];
 
-        int startX = 330;
+        int startX = 428;
+        // Subtle connecting track behind milestone pills
+        AddChild(new ColorRect { Position = new(startX + 44, 86), Size = new(6 * 96, 2), Color = new Color("d7b06b44"), MouseFilter = MouseFilterEnum.Ignore });
         for (int i = 0; i < milestones.Length; i++)
         {
             var m = milestones[i];
@@ -487,68 +571,137 @@ public partial class Main : Control
             milestonePills.Add((m.Day, m.Label, btn, sub));
         }
 
-        // Symmetric top-strip brass pills flanking the 7 milestone pills:
-        // Left: East Asia 15-Zone Strategic Theater (T) | Right: Future Archive & National Vision (H)
-        theaterPillBtn = ThemeTokens.MakeButton(this, "东亚十五区战区 (T)", 100, 72, 216, 30, 12, font,
-            () => SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater));
-        visionPillBtn = ThemeTokens.MakeButton(this, "未来档案馆 · 国家愿景 (H)", 1012, 72, 218, 30, 12, font,
-            () => SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision));
+        // Centered, clutter-free milestone strip (T/H/Y live cleanly inside the unified 司局 nav bar!)
     }
 
     private void BuildLeftRail()
     {
-        var rail = new Panel { Position = new(14, 78), Size = new(72, 574) };
+        var rail = new Panel { Position = new(14, 78), Size = new(74, 650) };
         rail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 12));
         AddChild(rail);
 
-        (DrawerMode Mode, string Label, IconKind Icon)[] items =
+        // Primary 5 core gameplay pillars + clean system group below divider (eliminates 14-button scatter!)
+        (DrawerMode Mode, string Label, IconKind Icon, string Hotkey, int Y)[] items =
         [
-            (DrawerMode.None, "地图", IconKind.Globe),
-            (DrawerMode.Dispatch, "调度", IconKind.Rail),
-            (DrawerMode.Cabinet, "内阁", IconKind.Cabinet),
-            (DrawerMode.Diplomacy, "外交", IconKind.Compass),
-            (DrawerMode.Military, "军务", IconKind.Shield),
-            (DrawerMode.Governance, "工民", IconKind.Factory),
-            (DrawerMode.Archive, "档案", IconKind.Archive),
-            (DrawerMode.Presets, "剧本", IconKind.Scroll),
-            (DrawerMode.Mods, "扩展", IconKind.Branch)
+            (DrawerMode.None, "地图", IconKind.Globe, "", 8),
+            (DrawerMode.Dispatch, "调度", IconKind.Rail, "C", 68),
+            (DrawerMode.Cabinet, "内阁", IconKind.Cabinet, "B", 128),
+            // Slot 3 (Y=188) reserved for 来电 (E)
+            // Slot 4 (Y=248) reserved for unified 战略司局 (V/G/N/T/H/Y)
+            (DrawerMode.Archive, "档案", IconKind.Archive, "L", 326),
+            (DrawerMode.Presets, "剧本", IconKind.Scroll, "", 386),
+            (DrawerMode.Mods, "扩展", IconKind.Branch, "M", 446)
         ];
 
-        for (int i = 0; i < items.Length; i++)
+        foreach (var item in items)
         {
-            var item = items[i];
-            int slot = i >= 3 ? i + 1 : i; // reserve slot 3 for 来电 / 复盘
-            int y = 7 + slot * 56;
-            var btn = ThemeTokens.MakeButton(rail, "", 7, y, 58, 51, 11, font, () =>
+            var mode = item.Mode;
+            var btn = ThemeTokens.MakeButton(rail, "", 8, item.Y, 58, 52, 11, font, () =>
             {
-                if (item.Mode == DrawerMode.None) SetDrawer(DrawerMode.None);
-                else SetDrawer(drawer == item.Mode ? DrawerMode.None : item.Mode);
+                if (mode == DrawerMode.None) SetDrawer(DrawerMode.None);
+                else SetDrawer(drawer == mode ? DrawerMode.None : mode);
             });
             ThemeTokens.StyleGhostTab(btn, false);
             var glyph = new IconGlyph(item.Icon, ThemeTokens.Gold, 17) { Position = new(20, 6) };
             btn.AddChild(glyph);
-            ThemeTokens.MakeLabel(btn, item.Label, 0, 29, 58, 18, 11, ThemeTokens.Foreground, font, HorizontalAlignment.Center);
+            ThemeTokens.MakeLabel(btn, item.Label, 0, 30, 58, 18, 11, ThemeTokens.Foreground, font, HorizontalAlignment.Center);
+            if (!string.IsNullOrEmpty(item.Hotkey))
+                ThemeTokens.MakeLabel(btn, item.Hotkey, 40, 2, 15, 13, 9, ThemeTokens.Brass, font, HorizontalAlignment.Right);
             btn.SetMeta("glyph", glyph);
-            railBtns[item.Mode] = btn;
+            railBtns[mode] = btn;
         }
 
+        // Visual divider between Core Loop and System Utilities
+        rail.AddChild(new ColorRect { Position = new(14, 312), Size = new(46, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
+
         // Slot 3: 来电 / 复盘 direct narrative button with unread alert dot
-        telegramRailBtn = ThemeTokens.MakeButton(rail, "", 7, 7 + 3 * 56, 58, 51, 11, font, OpenTelegramOrEpilogue);
+        telegramRailBtn = ThemeTokens.MakeButton(rail, "", 8, 188, 58, 52, 11, font, OpenTelegramOrEpilogue);
         ThemeTokens.StyleGhostTab(telegramRailBtn, false);
         var tgGlyph = new IconGlyph(IconKind.Alert, ThemeTokens.Gold, 17) { Position = new(20, 6) };
         telegramRailBtn.AddChild(tgGlyph);
-        ThemeTokens.MakeLabel(telegramRailBtn, "来电", 0, 29, 58, 18, 11, ThemeTokens.Foreground, font, HorizontalAlignment.Center);
+        ThemeTokens.MakeLabel(telegramRailBtn, "来电", 0, 30, 58, 18, 11, ThemeTokens.Foreground, font, HorizontalAlignment.Center);
+        ThemeTokens.MakeLabel(telegramRailBtn, "E", 40, 2, 15, 13, 9, ThemeTokens.Brass, font, HorizontalAlignment.Right);
         telegramRailBtn.SetMeta("glyph", tgGlyph);
 
         telegramUnreadDot = new Panel { Position = new(44, 5), Size = new(10, 10), Visible = false, MouseFilter = MouseFilterEnum.Ignore };
         telegramUnreadDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.Alert, ThemeTokens.PaperLight, 5, 1));
         telegramRailBtn.AddChild(telegramUnreadDot);
 
-        // Quick-access pills below the left rail for 14-Year Grand Campaign (Y) & Playtest Guide (F1)
-        grandQuickBtn = ThemeTokens.MakeButton(this, "续局 Y", 14, 662, 72, 36, 12, font, OpenGrandCampaign);
-        grandQuickBtn.TooltipText = "打开 1936–1949 十四年大战略续局与列强危机拍板 (Y)";
-        guideQuickBtn = ThemeTokens.MakeButton(this, "指南 F1", 14, 706, 72, 36, 12, font, TogglePlaytestGuide);
-        guideQuickBtn.TooltipText = "打开玩家试玩导览、快捷键速查与性能平衡体检 (F1)";
+        // Slot 4: Unified Strategic Bureaus hub button (opens last active bureau or Diplomacy V)
+        bureauRailBtn = ThemeTokens.MakeButton(rail, "", 8, 248, 58, 52, 11, font, () =>
+        {
+            if (IsBureauDrawer(drawer)) SetDrawer(DrawerMode.None);
+            else SetDrawer(Sim.Complete ? DrawerMode.Grand : DrawerMode.Diplomacy);
+        });
+        ThemeTokens.StyleGhostTab(bureauRailBtn, false);
+        var bGlyph = new IconGlyph(IconKind.Compass, ThemeTokens.Gold, 17) { Position = new(20, 6) };
+        bureauRailBtn.AddChild(bGlyph);
+        ThemeTokens.MakeLabel(bureauRailBtn, "司局", 0, 30, 58, 18, 11, ThemeTokens.Foreground, font, HorizontalAlignment.Center);
+        ThemeTokens.MakeLabel(bureauRailBtn, "V", 40, 2, 15, 13, 9, ThemeTokens.Brass, font, HorizontalAlignment.Right);
+        bureauRailBtn.SetMeta("glyph", bGlyph);
+        bureauRailBtn.TooltipText = "打开国家战略司局（外交V · 军务G · 工民N · 东亚15区T · 档案H · 续局Y）";
+
+        bureauAlertDot = new Panel { Position = new(44, 5), Size = new(10, 10), Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        bureauAlertDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.GoldBright, ThemeTokens.Ink, 5, 1));
+        bureauRailBtn.AddChild(bureauAlertDot);
+
+        // Bottom of rail: Guide & Prologue replay (compact, integrated inside rail!)
+        var gBtn = ThemeTokens.MakeButton(rail, "指南 F1", 8, 526, 58, 44, 11, font, TogglePlaytestGuide);
+        gBtn.TooltipText = "打开执政导览、全快捷键与引擎诊断 (F1)";
+        var pBtn = ThemeTokens.MakeButton(rail, "重看序幕", 8, 580, 58, 40, 10, font, () => prologueView.Open(instantReveal: false));
+        pBtn.TooltipText = "重新观看 1936.01.01 开篇序幕";
+    }
+
+    private static bool IsBureauDrawer(DrawerMode m) =>
+        m is DrawerMode.Diplomacy or DrawerMode.Military or DrawerMode.Governance
+            or DrawerMode.Theater or DrawerMode.Vision or DrawerMode.Grand;
+
+    private static string BureauKeyFor(DrawerMode m) => m switch
+    {
+        DrawerMode.Diplomacy => "diplomacy",
+        DrawerMode.Military => "military",
+        DrawerMode.Governance => "governance",
+        DrawerMode.Theater => "theater",
+        DrawerMode.Vision => "vision",
+        DrawerMode.Grand => "grand",
+        _ => ""
+    };
+
+    private void OnObjectiveAlertClicked(StrategicAlert alert)
+    {
+        sound.Play(SfxKind.UiClick);
+        switch (alert.Target)
+        {
+            case ActionTarget.EventModal:
+                if (!MaybeOpenPendingEvent()) SetDrawer(DrawerMode.Inbox);
+                break;
+            case ActionTarget.Dispatch: SetDrawer(DrawerMode.Dispatch); break;
+            case ActionTarget.Cabinet: SetDrawer(DrawerMode.Cabinet); break;
+            case ActionTarget.Inbox: SetDrawer(DrawerMode.Inbox); break;
+            case ActionTarget.Diplomacy: SetDrawer(DrawerMode.Diplomacy); break;
+            case ActionTarget.Military: SetDrawer(DrawerMode.Military); break;
+            case ActionTarget.Governance: SetDrawer(DrawerMode.Governance); break;
+            case ActionTarget.Theater: SetDrawer(DrawerMode.Theater); break;
+            case ActionTarget.Vision: SetDrawer(DrawerMode.Vision); break;
+            case ActionTarget.Grand: OpenGrandCampaign(); break;
+            case ActionTarget.Epilogue:
+                epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
+                Refresh();
+                break;
+            case ActionTarget.MapSite when alert.TargetArg != null:
+                selected = alert.TargetArg;
+                selectedRoute = null;
+                inspectorOpen = true;
+                mapCanvas.FocusSite(alert.TargetArg);
+                Refresh();
+                break;
+            case ActionTarget.MapRoute when alert.TargetArg != null:
+                selectedRoute = alert.TargetArg;
+                inspectorOpen = true;
+                mapCanvas.FocusRoute(alert.TargetArg);
+                Refresh();
+                break;
+        }
     }
 
     private void BuildRightInspector()
@@ -685,7 +838,8 @@ public partial class Main : Control
         utilDock.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 14));
         AddChild(utilDock);
 
-        finishBtn = ThemeTokens.MakeButton(utilDock, "推进至期末", 12, 12, 106, 34, 13, font, Finish, primary: true);
+        finishBtn = ThemeTokens.MakeButton(utilDock, "推进至期末", 12, 12, 106, 34, 13, font, Finish);
+        finishBtn.TooltipText = "快速结算至首季第 90 日（建议逐日或按节点推进以体验决策）";
         ThemeTokens.MakeButton(utilDock, "快速存档", 126, 12, 98, 34, 13, font, QuickSave);
         ThemeTokens.MakeButton(utilDock, "重开本局", 232, 12, 90, 34, 13, font, () => Restart(planIndex));
         branchTag = ThemeTokens.MakeLabel(utilDock, "", 12, 54, 310, 20, 11, ThemeTokens.Dim, font, HorizontalAlignment.Center);
@@ -693,7 +847,7 @@ public partial class Main : Control
 
     private void BuildDispatchWorkbench()
     {
-        dispatchPanel = new Panel { Position = new(100, 118), Size = new(546, 656), Visible = false };
+        dispatchPanel = new Panel { Position = new(100, 118), Size = new(546, 656), Visible = false, ZIndex = 34 };
         ((Panel)dispatchPanel).AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f6"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
         AddChild(dispatchPanel);
 
@@ -773,7 +927,7 @@ public partial class Main : Control
 
     private void BuildArchiveDrawer()
     {
-        archivePanel = new Panel { Position = new(100, 118), Size = new(470, 656), Visible = false };
+        archivePanel = new Panel { Position = new(100, 118), Size = new(470, 656), Visible = false, ZIndex = 34 };
         ((Panel)archivePanel).AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f6"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
         AddChild(archivePanel);
 
@@ -814,7 +968,7 @@ public partial class Main : Control
 
     private void BuildPresetsPopover()
     {
-        presetPanel = new Panel { Position = new(100, 290), Size = new(344, 384), Visible = false };
+        presetPanel = new Panel { Position = new(100, 290), Size = new(344, 384), Visible = false, ZIndex = 34 };
         ((Panel)presetPanel).AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f6"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
         AddChild(presetPanel);
 
@@ -981,6 +1135,16 @@ public partial class Main : Control
         Refresh();
     }
 
+    private void OnGrandProjectLaunched(string projectId)
+    {
+        var rc = session.LaunchGrandProject(projectId);
+        bool rejected = rc.Status == ReceiptStatus.Rejected;
+        if (!rejected) sound.Play(SfxKind.ProjectBuilt, -1f);
+        SetFeedback(rc.Message, rejected);
+        grandView.ShowNotice(rc.Message, rejected);
+        Refresh();
+    }
+
     private void OnGrandAdvance(int days, bool stopOnEvent)
     {
         if (stopOnEvent && session.GrandCampaign?.PendingDecision is { } pending)
@@ -1074,6 +1238,7 @@ public partial class Main : Control
         if (!interactiveEvents || Sim.Complete || eventModal.Visible) return false;
         if (ScenarioEvents.GetPendingDecision(session) is not { } ev) return false;
         playing = false;
+        sound.Play(SfxKind.TelegramBeep);
         eventModal.Open(ev);
         Refresh();
         return true;
@@ -1217,6 +1382,11 @@ public partial class Main : Control
 
     private void SetDrawer(DrawerMode mode)
     {
+        if (drawer != mode)
+        {
+            if (IsBureauDrawer(mode)) sound.Play(SfxKind.BureauSwitch);
+            else sound.Play(mode == DrawerMode.None ? SfxKind.UiClick : SfxKind.PaperFlip);
+        }
         drawer = mode;
         if (mode == DrawerMode.Dispatch)
         {
@@ -1495,6 +1665,9 @@ public partial class Main : Control
     {
         lastFeedback = message;
         feedbackIsAlert = alert;
+        feedbackOverlay?.PushToast(message, alert);
+        if (sound != null)
+            sound.Play(alert ? SfxKind.WarningBell : SfxKind.SealStamp, -3f);
     }
 
     private void Restart(int index)
@@ -1503,6 +1676,7 @@ public partial class Main : Control
         session = new CampaignSession(scenario, scenario.Plans[planIndex], packOrder: compiledContent.PackOrder);
         playing = false;
         elapsed = 0;
+        lastDeltaDay = -1;
         manualOrders.Clear();
         SyncDraftFromSession();
         activeForecast = null;
@@ -1561,13 +1735,25 @@ public partial class Main : Control
         if (elapsed < seconds[speed]) return;
         elapsed -= seconds[speed];
         if (MaybeOpenPendingEvent()) return;
+        int prevGapCount = Sim.TotalFuelGap;
         var swStep = System.Diagnostics.Stopwatch.StartNew();
-        session.Step();
+        var stepRep = session.Step();
         swStep.Stop();
         lastStepMs = swStep.Elapsed.TotalMilliseconds;
+        sound.Play(SfxKind.DayTick, -6f);
+
+        // Auto-pause on first fuel shortage during auto-play so crises never fly by unnoticed!
+        if (stepRep.FuelGap > 0 && prevGapCount == 0)
+        {
+            playing = false;
+            feedbackOverlay.TriggerCrisisPulse(1.0f);
+            SetFeedback($"第 {stepRep.Day} 日突发基础供油缺口 {stepRep.FuelGap} 份，已自动暂停！", true);
+        }
+
         if (Sim.Complete)
         {
             playing = false;
+            sound.Play(Sim.Won ? SfxKind.VictoryChord : SfxKind.WarningBell);
             if (interactiveEvents)
                 epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
         }
@@ -1585,6 +1771,8 @@ public partial class Main : Control
 
         if (key.Keycode == Key.Escape)
         {
+            if (prologueView.Visible) { prologueView.CompletePrologue(); GetViewport().SetInputAsHandled(); return; }
+            if (grandEpilogueModal.Visible) { grandEpilogueModal.Visible = false; GetViewport().SetInputAsHandled(); return; }
             if (playtestGuideView.Visible) { playtestGuideView.Visible = false; Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (eventModal.Visible) { eventModal.HideModal(); GetViewport().SetInputAsHandled(); return; }
             if (epilogueView.Visible) { epilogueView.Visible = false; GetViewport().SetInputAsHandled(); return; }
@@ -1595,7 +1783,7 @@ public partial class Main : Control
             return;
         }
 
-        if (eventModal.Visible || epilogueView.Visible) return;
+        if (eventModal.Visible || epilogueView.Visible || prologueView.Visible || grandEpilogueModal.Visible) return;
 
         // Ctrl/Cmd+F toggles search even while editing
         if (key.Keycode == Key.F && (key.CtrlPressed || key.MetaPressed))
@@ -1737,7 +1925,32 @@ public partial class Main : Control
                 m.Btn.AddThemeStyleboxOverride("normal", ThemeTokens.MakeFlat(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 14, 1));
         }
 
-        // Left rail active state + unread telegram badge
+        // Spawn crisp floating KPI deltas ONLY on live single-day advances (never on multi-day jumps or behind wide overlays)
+        int curGrain = Sim.Stocks.Sum(s => s.Grain);
+        int curGoods = Sim.Stocks.Single(s => s.Id == "F").Goods;
+        bool inBureauOverlay = IsBureauDrawer(drawer) || drawer == DrawerMode.Cabinet || playtestGuideView.Visible || prologueView.Visible;
+        if (lastDeltaDay >= 0 && Sim.Day - lastDeltaDay == 1 && !inBureauOverlay && feedbackOverlay != null)
+        {
+            int dGrain = curGrain - lastGrainSnap;
+            int dFuel = port.Fuel - lastFuelSnap;
+            int dGoods = curGoods - lastGoodsSnap;
+            decimal dSat = Sim.Satisfaction - lastSatSnap;
+            if (Math.Abs(dGrain) >= 50)
+                feedbackOverlay.SpawnKpiDelta(0, dGrain.ToString("+0;-0"), dGrain > 0 ? ThemeTokens.Mint : ThemeTokens.Alert);
+            if (Math.Abs(dFuel) >= 150)
+                feedbackOverlay.SpawnKpiDelta(1, dFuel.ToString("+0;-0"), dFuel > 0 ? ThemeTokens.GoldBright : ThemeTokens.Alert);
+            if (Math.Abs(dGoods) >= 100)
+                feedbackOverlay.SpawnKpiDelta(3, dGoods.ToString("+0;-0"), dGoods > 0 ? ThemeTokens.Mint : ThemeTokens.Amber);
+            if (Math.Abs(dSat) >= 0.5m)
+                feedbackOverlay.SpawnKpiDelta(4, dSat.ToString("+0.00;-0.00"), dSat > 0 ? ThemeTokens.Mint : ThemeTokens.Alert);
+        }
+        lastDeltaDay = Sim.Day;
+        lastGrainSnap = curGrain;
+        lastFuelSnap = port.Fuel;
+        lastGoodsSnap = curGoods;
+        lastSatSnap = Sim.Satisfaction;
+
+        // Left rail active state + unread telegram badge + unified bureau hub state
         foreach (var (mode, btn) in railBtns)
         {
             bool active = drawer == mode && !eventModal.Visible && !epilogueView.Visible;
@@ -1753,22 +1966,30 @@ public partial class Main : Control
         tgGlyphObj.QueueRedraw();
         telegramUnreadDot.Visible = !tgActive && (ScenarioEvents.GetPendingDecision(session) != null || Sim.Complete);
 
-        bool visActive = drawer == DrawerMode.Vision;
-        string modeTag = session.StrategyDirective.Mode == VictoryMode.Sandbox ? "自由沙盒" : session.StrategyDirective.VisionTitle;
-        visionPillBtn.Text = $"档案馆 · {modeTag} (H)";
-        ThemeTokens.StyleButton(visionPillBtn, active: visActive, primary: visActive);
+        bool inBureau = IsBureauDrawer(drawer);
+        ThemeTokens.StyleGhostTab(bureauRailBtn, inBureau);
+        var bGlyphObj = (IconGlyph)bureauRailBtn.GetMeta("glyph");
+        bGlyphObj.Tint = inBureau ? ThemeTokens.Ink : ThemeTokens.Gold;
+        bGlyphObj.QueueRedraw();
+        bureauAlertDot.Visible = !inBureau && (session.GrandCampaign?.PendingDecision != null
+            || (session.TheaterDirective.BlockedZones?.Length ?? 0) > 0
+            || Sim.Complete);
 
-        bool thActive = drawer == DrawerMode.Theater;
-        int blkCnt = session.TheaterDirective.BlockedZones?.Length ?? 0;
-        theaterPillBtn.Text = blkCnt > 0 ? $"东亚15区 · 封锁{blkCnt} (T)" : "东亚十五区战区 (T)";
-        ThemeTokens.StyleButton(theaterPillBtn, active: thActive, primary: thActive);
+        bureauNavBar.Visible = inBureau;
+        if (inBureau) bureauNavBar.Bind(BureauKeyFor(drawer), session);
 
-        ThemeTokens.StyleButton(grandQuickBtn, active: drawer == DrawerMode.Grand, primary: Sim.Complete && drawer != DrawerMode.Grand);
-        ThemeTokens.StyleButton(guideQuickBtn, active: playtestGuideView.Visible);
+        bool wideOverlay = inBureau || drawer == DrawerMode.Cabinet || playtestGuideView.Visible;
+        bureauBackdrop.Visible = wideOverlay;
+
+        objectiveHud.Visible = drawer == DrawerMode.None && !eventModal.Visible && !epilogueView.Visible && !playtestGuideView.Visible && !prologueView.Visible;
+        if (objectiveHud.Visible)
+            objectiveHud.Bind(SituationDirector.Evaluate(session, eastAsiaMap));
+
         if (playtestGuideView.Visible) playtestGuideView.Bind(session, compiledContent, lastStepMs);
 
-        // Right inspector (dual-mode: Route Inspector vs Node Inspector)
-        inspectorPanel.Visible = inspectorOpen;
+        // Right inspector (auto-hidden when wide bureau/cabinet overlays are open so zero visual clash!)
+        inspectorPanel.Visible = inspectorOpen && !wideOverlay;
+        inspectorToggle.Visible = !wideOverlay;
         inspectorToggle.Text = inspectorOpen ? "收起" : "检视";
         inspectorToggle.Position = inspectorOpen ? new(1528, 86) : new(1524, 78);
 
@@ -2339,9 +2560,10 @@ public partial class Main : Control
             throw new Exception("s7c resolve decision failed");
         // Advance to 1937 East Asia crisis and choose hardline blockade -> TheaterDirective updates ES blockade!
         session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
-        if (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia")
+        for (int sGuard = 0; sGuard < 6 && session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia"; sGuard++)
         {
-            // If sub_complete fired first, step once more to reach 1937 crisis
+            if (session.GrandCampaign?.PendingDecision is { } prevPrompt)
+                session.ResolveGrandDecision(prevPrompt.Choices[0].Id, "smoke");
             session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
         }
         if (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia")
@@ -2385,6 +2607,49 @@ public partial class Main : Control
         var error = shot.SavePng(ProjectSettings.GlobalizePath($"res://../artifacts/{fileName}"));
         GD.Print($"TIDE_CAPTURE {fileName} ", error);
         GetTree().Quit(error == Error.Ok ? 0 : 1);
+    }
+
+    private async void CapturePrologue()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        prologueView.Open(instantReveal: true);
+        prologueView.JumpToSlide(2, instantReveal: true);
+        Refresh();
+        await SaveShot("prototype-prologue.png");
+    }
+
+    private async void CaptureGrandEpilogue()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(90);
+        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
+        session.LaunchGrandProject("proj_nw_oil", "capture");
+        session.LaunchGrandProject("proj_uhv_grid", "capture");
+        for (int i = 0; i < 30 && !session.GrandCampaign!.Reached1949End; i++)
+        {
+            session.AdvanceGrandCampaignDays(eastAsiaMap, 1000, stopOnEvent: true, "capture");
+            if (session.GrandCampaign.PendingDecision is { } p)
+                session.ResolveGrandDecision(p.Choices[0].Id, "capture");
+        }
+        drawer = DrawerMode.Grand;
+        grandView.Bind(session);
+        grandEpilogueModal.Open(NarrativeLore.BuildGrandEpilogue(session));
+        Refresh();
+        await SaveShot("prototype-grand-epilogue.png");
+    }
+
+    private async void CaptureCabinetLore()
+    {
+        interactiveEvents = false;
+        Restart(0);
+        session.StepTo(60);
+        drawer = DrawerMode.Cabinet;
+        cabinetView.SetTab(CabinetView.CabinetTab.Lore);
+        cabinetView.Bind(session);
+        Refresh();
+        await SaveShot("prototype-cabinet-lore.png");
     }
 
     private async void Capture()
@@ -2431,7 +2696,7 @@ public partial class Main : Control
         interactiveEvents = false;
         Restart(0);
         var ev = ScenarioEvents.GetPendingDecision(session)!;
-        eventModal.Open(ev, preselectIndex: 0);
+        eventModal.Open(ev, preselectIndex: 0, instantReveal: true);
         Refresh();
         await SaveShot("prototype-telegram.png");
     }

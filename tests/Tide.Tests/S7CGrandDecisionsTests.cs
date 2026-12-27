@@ -48,7 +48,10 @@ public sealed class S7CGrandDecisionsTests
         }
 
         Assert.True(session.GrandCampaign.Reached1949End);
-        Assert.Equal(6, resolvedIds.Count);
+        Assert.Equal(12, resolvedIds.Count);
+        Assert.Contains("dec_1939_euro_war", resolvedIds);
+        Assert.Contains("dec_1944_grid_sat", resolvedIds);
+        Assert.Contains("dec_1947_bretton_east", resolvedIds);
         Assert.Equal("人类工业与电网共同体", session.GrandCampaign.WorldOrderTitle);
         Assert.Contains(session.GrandCampaign.Chronicle, e => e.EraTag.Contains("国家拍板"));
     }

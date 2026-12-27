@@ -86,6 +86,21 @@
 ./scripts/package-mac.sh
 ```
 
+### Windows 本地运行与验证
+
+项目现已提供隔离的 Windows 工具链与 PowerShell 任务脚本（自动安装 `.NET SDK 10.0.405` 与 `Godot 4.8-stable Mono win64` 至项目 `.tools/` 目录，不改动系统 PATH）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install-win.ps1
+powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 restore
+powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 test
+powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 bench
+powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 balance
+powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 run
+```
+
+> **近期重大体验与系统演进**：已新增 1936.01.01 三幕序幕演播（`PrologueView`）、左上常驻态势与可点击预警卡（`ObjectiveHudWidget` / `SituationDirector`）、统一六司局顶部导航栏（`BureauNavBar`）、全局 Toast 与 KPI 浮动增量反馈（`FeedbackOverlay`）、纯 C# 程序化航海钟/电报房音效（`SoundManager` + 顶栏静音按钮）、内阁「议事录与时代百科」第三页签（`NarrativeLore`）、中外双视角报刊剪报、1936–1949 **12 组跨时代分支事件与列强 AI 提案**、**四大国家战略工程**主动投建系统、高频只读评估单槽缓存、以及 1949 盛典式《时代终章史册》（`GrandEpilogueModal`）。
+
 test 先编译整个解决方案，再执行 xUnit、六局命令行模拟、Godot 无窗口启动与六局终值比对。测试运行器使用本机回环通信。capture 从实际渲染窗口生成 PNG。export 需要匹配版本的 .NET 导出模板。package-mac.sh 在当前 Mac 对独立应用做签名校验和测试，再将两个输出目录和许可文件分别打包。修改源码后应重新 export 再打包。
 
 ## 工程导览

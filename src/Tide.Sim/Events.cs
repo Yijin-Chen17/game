@@ -942,6 +942,9 @@ public static class ScenarioEvents
             list.Add(w.Plan.Interview
                 ? new(1, D(1), "《申江号外》", "黄浦江晨雾惊现现代高楼群，外籍客轮船长登岸受访", "多国领事馆连夜发电向本国核实上海异象。")
                 : new(1, D(1), "《沪港公报》", "陌生理货客轮于吴淞外港完成旅客接驳安置", "港务部门暂未开放港口观光与媒体采访。"));
+            list.Add(w.Plan.Interview
+                ? new(2, D(2), "伦敦《远东时评》· 海外", "「一夜之间浮现的钢铁都会」——船长证词引发伦敦股市震动", "英方航运公会紧急要求远东舰队确认长江口灯塔与电讯频率。")
+                : new(2, D(2), "《东京晨讯》· 海外", "上海无线电频段突现未知高强度加密信号，华东海面航行待核", "外务省向驻沪领事发出密电，要求查明原定抵沪商船去向。"));
         }
 
         if (w.Day >= 7)
@@ -952,6 +955,18 @@ public static class ScenarioEvents
                 Visit.Talks => new(7, D(7), "《亚太电讯》", "中方发出区域互不侵犯照会，东亚紧张局势暂时缓和", $"东亚危机指标回落，周边海运保持通畅。"),
                 _ => new(7, D(7), "《远东防务报》", "东海海空出现跨时代编队演练，周边多国紧急提高戒备", $"东亚危机大幅跃升至 {w.Crisis}，海运保费飙升。", IsAlert: true)
             });
+            if (w.Day >= 10)
+            {
+                list.Add(w.Plan.Visit == Visit.Demonstration
+                    ? new(10, D(10), "纽约《大西洋先驱》· 海外", "无桨翼高速银机掠过东海云层，远东海军参谋部连夜重写预案", "美欧保险公会同步上调西太平洋战险费率。", IsAlert: true)
+                    : new(10, D(10), "纽约《大西洋先驱》· 海外", "华东发出理性克制的商贸信号，欧陆工业代表团拟赴沪洽谈", "多国实业家开始评估以原油与金属交换现代机床的可能。"));
+            }
+        }
+
+        if (w.Day >= 15)
+        {
+            list.Add(new(15, D(15), "《江淮经讯》", "跨境供应链归零满两周，沿海厂区转向国内需求与内循环调拨",
+                $"江淮工业品库存在线 {w.Stocks.Single(x => x.Id == "F").Goods:N0} 件，为月底首份基建合同蓄势。"));
         }
 
         if (w.Day >= r.ContractDay && w.ActiveContract != null)
@@ -962,6 +977,9 @@ public static class ScenarioEvents
                 "rail" => new(r.ContractDay, D(r.ContractDay), "《交通周刊》", "华东主干铁路启动全面电气化，下月起燃油消耗压降三成", "海外油船约定四月底抵沪，首季将主靠节油渡峰。"),
                 _ => new(r.ContractDay, D(r.ContractDay), "《申江商报》", "快速燃油小单火速落槌，千件工业品换取二月中旬现货", "首批二千份应急油料将于十五日抵沪卸货。")
             });
+            list.Add(new(r.ContractDay + 1, D(r.ContractDay + 1), "伦敦《泰晤士商讯》· 海外",
+                w.ActiveContract == "rail" ? "华东巨型电气化改造引发欧陆机车商震惊" : "东方新式精密设备抵港，国际原油现货竞价升温",
+                "多国商社重新评估远东工业产能与航运契约可靠性。"));
         }
 
         if (w.Day >= r.RescueDay)
@@ -969,6 +987,12 @@ public static class ScenarioEvents
             list.Add(w.Rescued
                 ? new(r.RescueDay, D(r.RescueDay), "《民生晚报》", "现代护卫舰破浪疾驰，长江口遇险客轮全员获救", "市民盛赞应急响应速度，全国民生满意度显著提振。")
                 : new(r.RescueDay, D(r.RescueDay), "《海事简报》", "沿海民船接力驰援遇险客轮，全部旅客安全登岸", "主力舰队正执行外海护航或留守任务，未参与此次搜救。"));
+            if (w.Rescued)
+            {
+                list.Add(new(r.RescueDay + 1, D(r.RescueDay + 1), "《东京朝日电讯》· 海外",
+                    "未知灰色巨舰顶风全速破浪，遇险客轮半小时内获救",
+                    "各国海军武官对现代海上通信与航速感到高度震动。", IsAlert: true));
+            }
         }
 
         if (w.ActiveContract is "small" or "port")

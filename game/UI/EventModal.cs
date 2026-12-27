@@ -29,6 +29,10 @@ public sealed partial class EventModal : Control
     private readonly List<(Button Btn, Panel RadioDot)> optionWidgets = [];
     private Label previewLabel = null!;
     private Button workbenchBtn = null!, deferBtn = null!, confirmBtn = null!;
+    private Panel stampBox = null!;
+    private string fullBody = "";
+    private float bodyReveal;
+    private bool bodyDone = true;
 
     public event Action<ScenarioEvent, EventOption>? OptionConfirmed;
     public event Action<ScenarioEvent>? Deferred;
@@ -95,7 +99,7 @@ public sealed partial class EventModal : Control
         page.AddChild(new ColorRect { Position = new(38, 58), Size = new(620, 1), Color = ThemeTokens.PaperRule });
 
         // Vermilion stamp badge
-        var stampBox = new Panel { Position = new(564, 76), Size = new(94, 46), MouseFilter = MouseFilterEnum.Ignore };
+        stampBox = new Panel { Position = new(564, 76), Size = new(94, 46), MouseFilter = MouseFilterEnum.Ignore };
         stampBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(Colors.Transparent, ThemeTokens.Vermilion, 4, 3));
         page.AddChild(stampBox);
         stampLabel = ThemeTokens.MakeLabel(stampBox, "急电", 0, 0, 94, 46, 22, ThemeTokens.Vermilion, font, HorizontalAlignment.Center);
@@ -147,7 +151,7 @@ public sealed partial class EventModal : Control
         }, active: true, onPaper: true);
     }
 
-    public void Open(ScenarioEvent ev, int preselectIndex = -1)
+    public void Open(ScenarioEvent ev, int preselectIndex = -1, bool instantReveal = false)
     {
         current = ev;
         selectedIndex = preselectIndex >= 0 && preselectIndex < ev.Options.Length && ev.Options[preselectIndex].Enabled
@@ -155,12 +159,29 @@ public sealed partial class EventModal : Control
             : -1;
 
         artView.Texture = ev.Art == EventArtKind.Port ? portArt : trainArt;
+        // Preserve full locomotive silhouette on landscape train.png; cover cleanly on portrait port.png
+        artView.StretchMode = ev.Art == EventArtKind.Train
+            ? TextureRect.StretchModeEnum.KeepAspectCentered
+            : TextureRect.StretchModeEnum.KeepAspectCovered;
         locationLabel.Text = ev.LocationCaption;
         senderLabel.Text = ev.Sender;
         serialLabel.Text = ev.Serial;
         stampLabel.Text = ev.Stamp;
         titleLabel.Text = ev.Title;
-        bodyLabel.Text = ev.Body;
+        fullBody = ev.Body;
+
+        if (instantReveal)
+        {
+            bodyReveal = fullBody.Length;
+            bodyDone = true;
+            bodyLabel.Text = fullBody;
+        }
+        else
+        {
+            bodyReveal = 0f;
+            bodyDone = false;
+            bodyLabel.Text = "";
+        }
 
         advisorPortrait.SetTexture(portraits[Math.Clamp(ev.AdvisorIndex, 0, portraits.Length - 1)]);
         advisorHeader.Text = $"{ev.AdvisorName}  ·  {ev.AdvisorRole}";
@@ -170,6 +191,34 @@ public sealed partial class EventModal : Control
         RebuildOptions();
         RefreshSelection();
         Visible = true;
+
+        if (!instantReveal)
+        {
+            stampBox.Scale = new Vector2(1.22f, 1.22f);
+            stampBox.PivotOffset = stampBox.Size * 0.5f;
+            var tw = CreateTween();
+            tw.TweenProperty(stampBox, "scale", Vector2.One, 0.24f).SetTrans(Tween.TransitionType.Back).SetEase(Tween.EaseType.Out);
+        }
+    }
+
+    public override void _GuiInput(InputEvent ev)
+    {
+        if (ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } && !bodyDone)
+        {
+            bodyReveal = fullBody.Length;
+            bodyDone = true;
+            bodyLabel.Text = fullBody;
+            AcceptEvent();
+        }
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!Visible || bodyDone) return;
+        bodyReveal += (float)delta * 48f;
+        int n = Math.Min(fullBody.Length, (int)bodyReveal);
+        bodyLabel.Text = fullBody[..n];
+        if (n >= fullBody.Length) bodyDone = true;
     }
 
     public void HideModal()

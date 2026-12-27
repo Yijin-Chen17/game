@@ -352,7 +352,7 @@ public static class TheaterMapEngine
         var grids = EvaluateChinaGrids(map, closed);
         var r = session.Scenario.Rules;
         bool escortActive = session.World.Plan.Escort && session.World.ActiveContract != "small"
-            && session.World.Day >= r.SailDay && session.World.Day < 60;
+            && session.World.Day >= r.SailDay && session.World.Day <= session.World.FleetBusyThrough;
         var ports = EvaluateMajorPorts(map, deployments, activeRoute, escortActive);
 
         int chn = map.Zones.Count(z => z.Owner == "CHN");

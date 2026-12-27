@@ -170,6 +170,7 @@ public static class ThemeTokens
             int row = i / 3;
             var rect = new Rect2I(col * pw, row * ph, pw, ph);
             using var sub = atlasImage.GetRegion(rect);
+            sub.GenerateMipmaps();
             list[i] = ImageTexture.CreateFromImage(sub);
         }
         return list;
@@ -466,6 +467,7 @@ public sealed partial class CirclePortrait : Control
     public CirclePortrait()
     {
         MouseFilter = MouseFilterEnum.Ignore;
+        TextureFilter = TextureFilterEnum.LinearWithMipmaps;
     }
 
     public void SetTexture(Texture2D tex)

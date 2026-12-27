@@ -76,6 +76,25 @@ public static class GrandDecisionCatalog
                 ]);
         }
 
+        // 1b. 1936-11-20: Soviet Far East Border Rail & Oil-for-Grain Inquiry
+        if (date >= new DateOnly(1936, 11, 20) && !triggeredIds.Contains("dec_1936_far_east_rail"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1936_far_east_rail", day, date, "SOV", "苏联远东贸易代表团", GrandProposalKind.AiTradeOffer,
+                "《远东跨境铁道与煤油换粮照会》",
+                "海参崴代表团通过滨绥线发来照会，希望恢复跨境货运列车并愿以西伯利亚煤油与矿产交换现代医疗器械与余粮。",
+                2,
+                "青鸟建议：打通东北—远东陆路油源，可在东海局势波动时多出一条不受海封锁制约的能源通道。",
+                [
+                    new("open_far_east_line", "开通滨绥陆路油气易货专线", "油+2000 · 财政+1800 · 工业品-800 · 信任+8 · 危机-4",
+                        FuelDelta: 2000, GoodsDelta: -800, TreasuryDelta: 1800, TrustDelta: 8, CrisisDelta: -4),
+                    new("medical_exchange", "以现代医疗物资小额试水", "油+900 · 工业品-300 · 信任+5 · 满意度+1.0",
+                        FuelDelta: 900, GoodsDelta: -300, TrustDelta: 5, SatisfactionDelta: 100),
+                    new("keep_border_closed", "维持东北边境严控，暂缓互通", "危机+4 · 备件+25",
+                        ControlDelta: 25, CrisisDelta: 4)
+                ]);
+        }
+
         // 2. 1937-07-07: East Asia New Order Crisis (replaces vanished Lugouqiao premise!)
         if (date >= new DateOnly(1937, 7, 7) && !triggeredIds.Contains("dec_1937_east_asia"))
         {
@@ -112,6 +131,25 @@ public static class GrandDecisionCatalog
                         TreasuryDelta: -1500, TrustDelta: 8, CrisisDelta: -6),
                     new("keep_secret", "严格封存未来档案，专注国内现代化", "备件+30 · 信任-2",
                         ControlDelta: 30, TrustDelta: -2)
+                ]);
+        }
+
+        // 3b. 1939-09-03: European War Commodity Tide & Freight Shock
+        if (date >= new DateOnly(1939, 9, 3) && !triggeredIds.Contains("dec_1939_euro_war"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1939_euro_war", day, date, "GBR", "伦敦国际大宗商贸电讯", GrandProposalKind.CrisisDecision,
+                "《1939 欧战潮汐：全球橡胶、铜与原油运费骤升》",
+                "欧洲战火点燃（或全面重整军备），南洋航运保费与工业原料价格剧烈震荡。国内库存与财政如何应对这场跨洋风暴？",
+                1,
+                "精卫建议：此刻趁低点抢购并扩充战备原油与精密备件最为稳妥；亦可维持中立航运赚取稀缺贸易收益。",
+                [
+                    new("stockpile_surge", "紧急动用财政抢储南洋原油与备件", "财政-2800 · 油+2800 · 备件+70 · 满意度+1.0",
+                        FuelDelta: 2800, ControlDelta: 70, TreasuryDelta: -2800, SatisfactionDelta: 100),
+                    new("neutral_freight", "组建中立商船队承接国际货运", "财政+4800 · 工业品-900 · 信任+6",
+                        GoodsDelta: -900, TreasuryDelta: 4800, TrustDelta: 6),
+                    new("domestic_shield", "加码内循环配给，隔绝外价冲击", "备件+35 · 满意度+1.5 · 信任-3",
+                        ControlDelta: 35, TrustDelta: -3, SatisfactionDelta: 150)
                 ]);
         }
 
@@ -172,6 +210,63 @@ public static class GrandDecisionCatalog
                 ]);
         }
 
+        // 5b. 1942-06-18: Global Medical & Antibiotic Relief Proposal
+        if (date >= new DateOnly(1942, 6, 18) && !triggeredIds.Contains("dec_1942_medical_aid"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1942_medical_aid", day, date, "USA", "国际红十字远东协调处", GrandProposalKind.AiPeaceMediation,
+                "《1942 跨国抗生素与移动医院援建提案》",
+                "多地战火与疫病蔓延，国际医疗机构致电恳求现代中国支援抗生素、手术车与净水设备，愿以长期民间声望与贵金属回馈。",
+                4,
+                "应龙建议：现代医疗体系在 1940 年代拥有不可思议的救人力量，适度援外能极大化解周边敌意并提振国内自豪感。",
+                [
+                    new("full_medical", "派遣移动医院与大宗抗生素无偿援建", "财政-2000 · 工业品-900 · 信任+14 · 危机-10 · 联署-1 · 满意度+2.5",
+                        GoodsDelta: -900, TreasuryDelta: -2000, TrustDelta: 14, CrisisDelta: -10, CoalitionDelta: -1, SatisfactionDelta: 250),
+                    new("paid_pharma", "以平价医药合同换取稀有矿产", "财政+3200 · 工业品-600 · 信任+6 · 危机-4",
+                        GoodsDelta: -600, TreasuryDelta: 3200, TrustDelta: 6, CrisisDelta: -4),
+                    new("domestic_first_med", "严控产能，优先保障国内公共卫生", "满意度+1.8 · 信任-2",
+                        TrustDelta: -2, SatisfactionDelta: 180)
+                ]);
+        }
+
+        // 5c. 1943-11-28: Secret Tripartite Eurasian Mediation
+        if (date >= new DateOnly(1943, 11, 28) && !triggeredIds.Contains("dec_1943_eurasia_secret"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1943_eurasia_secret", day, date, "SOV", "欧亚多边密使联络处", GrandProposalKind.AiPeaceMediation,
+                "《1943 欧亚和平框架密谈》",
+                "三大阵营代表秘密抵达上海，探询现代中国是否愿意以技术信贷与航路担保为筹码，推动提前停战与战后安全框架谈判。",
+                2,
+                "青鸟与麒麟判断：若此时出面担保，将使中国自然站上战后新秩序的中心席位；若保持抽离则可独善其身。",
+                [
+                    new("host_mediation", "由上海主持停战框架并提供重建贷款", "财政-2200 · 信任+15 · 危机-14 · 联署-1 · 满意度+2.0",
+                        TreasuryDelta: -2200, TrustDelta: 15, CrisisDelta: -14, CoalitionDelta: -1, SatisfactionDelta: 200),
+                    new("tech_guarantee", "以工业标准互认换取中立安全保证", "工业品-1000 · 财政+2800 · 信任+9 · 危机-8",
+                        GoodsDelta: -1000, TreasuryDelta: 2800, TrustDelta: 9, CrisisDelta: -8),
+                    new("stay_detached", "婉拒深度卷入，静观欧亚局势自然收尾", "备件+40 · 信任-3",
+                        ControlDelta: 40, TrustDelta: -3)
+                ]);
+        }
+
+        // 5d. 1944-08-01: Domestic Satellite Replacement & UHV National Grid Milestone
+        if (date >= new DateOnly(1944, 8, 1) && !triggeredIds.Contains("dec_1944_grid_sat"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1944_grid_sat", day, date, "CHN", "航天与国家电网联合指挥部", GrandProposalKind.TechExportRequest,
+                "《1944 本土替补导航星与跨区特高压并网》",
+                "白泽与精卫联名呈报：首颗 1936 年后本土制造的替补通信导航星整备完毕，西北至华东特高压主干网同步进入全功率验收。",
+                5,
+                "白泽感叹：这标志着我们不仅带回了 2025 年的存量，更在这个时代真正长出了持续进化的现代工业脊梁。",
+                [
+                    new("launch_civil_const", "全网开放民用导航与低价工业用电", "财政-1800 · 备件+90 · 满意度+3.5 · 信任+6",
+                        ControlDelta: 90, TreasuryDelta: -1800, TrustDelta: 6, SatisfactionDelta: 350),
+                    new("defense_constellation", "优先强化海空预警网与国防数据链", "油-900 · 备件+60 · 危机-8 · 满意度+1.5",
+                        FuelDelta: -900, ControlDelta: 60, CrisisDelta: -8, SatisfactionDelta: 150),
+                    new("export_grid_tech", "向邻国开放电力机车与变电设备授权", "财政+5200 · 工业品-1100 · 信任+10",
+                        GoodsDelta: -1100, TreasuryDelta: 5200, TrustDelta: 10)
+                ]);
+        }
+
         // 6. 1945-08-15: Post-War Global New Order Charter (defines 1949 era conclusion!)
         if (date >= new DateOnly(1945, 8, 15) && !triggeredIds.Contains("dec_1945_charter"))
         {
@@ -191,6 +286,25 @@ public static class GrandDecisionCatalog
                     new("order_multipolar", "推动多极均势与地区永久和平条约", "信任+12 · 危机-12 · 联署-1 · 满意度+2.0",
                         TrustDelta: 12, CrisisDelta: -12, CoalitionDelta: -1, SatisfactionDelta: 200,
                         WorldOrderOverride: "多极和平与技术共生秩序")
+                ]);
+        }
+
+        // 7. 1947-05-15: Post-War Global Currency & Industrial Clearing System
+        if (date >= new DateOnly(1947, 5, 15) && !triggeredIds.Contains("dec_1947_bretton_east"))
+        {
+            return new GrandDecisionPrompt(
+                "dec_1947_bretton_east", day, date, "USA", "国际金融与重建委员会", GrandProposalKind.AiTradeOffer,
+                "《1947 全球货币清算与工业标准峰会》",
+                "战争阴影退散，各国迫切需要一套稳定透明的跨国贸易清算规则。上海工业中心能否取代旧金本位体系，成为新世代的锚点？",
+                0,
+                "麒麟主持：这项金融与贸易安排将在 1949 年底结算前定型未来半个世纪的全球分工格局。",
+                [
+                    new("shanghai_clearing", "建立以现代工业品为锚的多边清算中心", "财政+7500 · 工业品-1200 · 信任+10 · 满意度+2.0",
+                        GoodsDelta: -1200, TreasuryDelta: 7500, TrustDelta: 10, SatisfactionDelta: 200),
+                    new("energy_basket", "推行能源、粮食与贵金属联合储备篮子", "油+2200 · 备件+60 · 信任+8 · 危机-6",
+                        FuelDelta: 2200, ControlDelta: 60, TrustDelta: 8, CrisisDelta: -6),
+                    new("inclusive_credit", "向发展中地区发放低息基建复兴信贷", "财政-2500 · 信任+16 · 危机-8 · 满意度+2.8",
+                        TreasuryDelta: -2500, TrustDelta: 16, CrisisDelta: -8, SatisfactionDelta: 280)
                 ]);
         }
 

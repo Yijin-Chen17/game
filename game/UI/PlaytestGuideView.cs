@@ -31,13 +31,13 @@ public sealed partial class PlaytestGuideView : Panel
         this.font = font;
         this.portraits = portraits;
 
-        Position = new(140, 118);
+        Position = new(265, 118);
         Size = new(1090, 650);
         Visible = false;
         ZIndex = 48;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024fa"), ThemeTokens.Gold, 8, 2, 22, new(0, 8)));
 
-        ThemeTokens.MakeLabel(this, "第 08 阶段  /  玩家试玩导览 · 全工作台索引 · 性能与平衡体检", 24, 14, 520, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "玩家执政导览  ·  全工作台索引  ·  引擎诊断", 24, 14, 520, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "《潮汐 1936》试玩指南与运行诊断", 24, 32, 420, 30, 22, ThemeTokens.PaperLight, font);
         ThemeTokens.MakeButton(this, "×", 1040, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
 
@@ -113,7 +113,7 @@ public sealed partial class PlaytestGuideView : Panel
         diagSheet.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
         AddChild(diagSheet);
 
-        ThemeTokens.MakeLabel(diagSheet, "实时引擎性能与第 08 阶段预算体检", 16, 12, 460, 22, 14, ThemeTokens.PaperInk, font);
+        ThemeTokens.MakeLabel(diagSheet, "实时引擎性能与红线体检", 16, 12, 460, 22, 14, ThemeTokens.PaperInk, font);
         diagSheet.AddChild(new ColorRect { Position = new(16, 38), Size = new(460, 1), Color = ThemeTokens.PaperRule });
 
         var teleBox = new Panel { Position = new(16, 48), Size = new(460, 178) };

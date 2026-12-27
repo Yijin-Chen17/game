@@ -29,7 +29,8 @@ public enum CommandKind
     SetTheaterOrder,
     EnterGrandCampaign,
     StepGrandCampaign,
-    ResolveGrandDecision
+    ResolveGrandDecision,
+    LaunchGrandProject
 }
 
 public enum ReceiptStatus
@@ -83,7 +84,8 @@ public sealed record CommandPayload(
     TheaterDirective? TheaterDirective = null,
     int? GrandStepDays = null,
     bool? StopOnEvent = null,
-    string? GrandChoiceId = null);
+    string? GrandChoiceId = null,
+    string? GrandProjectId = null);
 
 public sealed record CommandEnvelope(
     RequestId RequestId,
@@ -158,6 +160,9 @@ public sealed record CommandEnvelope(
 
     public static CommandEnvelope ResolveGrandDecision(RequestId id, string choiceId, string? note = null) =>
         new(id, CommandKind.ResolveGrandDecision, new(GrandChoiceId: choiceId), note);
+
+    public static CommandEnvelope GrandProject(RequestId id, string projectId, string? note = null) =>
+        new(id, CommandKind.LaunchGrandProject, new(GrandProjectId: projectId), note);
 }
 
 public sealed record CommandReceipt(

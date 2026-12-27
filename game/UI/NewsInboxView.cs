@@ -18,7 +18,7 @@ public sealed partial class NewsInboxView : Control
     private Panel pendingCard = null!;
     private Label pendingTitle = null!, pendingSub = null!;
     private Button openPendingBtn = null!, epilogueBtn = null!;
-    private Control newsHost = null!, chronicleHost = null!;
+    private VBoxContainer newsHost = null!, chronicleHost = null!;
 
     public event Action<ScenarioEvent>? OpenEventRequested;
     public event Action? OpenEpilogueRequested;
@@ -30,6 +30,7 @@ public sealed partial class NewsInboxView : Control
         this.font = font;
         Position = new(100, 118);
         Size = new(780, 654);
+        ZIndex = 34;
         Visible = false;
         Build();
     }
@@ -66,8 +67,11 @@ public sealed partial class NewsInboxView : Control
         AddChild(newsSheet);
         ThemeTokens.MakeLabel(newsSheet, "本局新闻剪报（仅记已发生事实）", 16, 12, 330, 22, 14, ThemeTokens.PaperInk, font);
         newsSheet.AddChild(new ColorRect { Position = new(16, 38), Size = new(332, 1), Color = ThemeTokens.PaperRule });
-        newsHost = new Control { Position = new(14, 46), Size = new(336, 404) };
-        newsSheet.AddChild(newsHost);
+        var newsScroll = new ScrollContainer { Position = new(14, 46), Size = new(336, 404) };
+        newsSheet.AddChild(newsScroll);
+        newsHost = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        newsHost.AddThemeConstantOverride("separation", 6);
+        newsScroll.AddChild(newsHost);
 
         // Right decision chronicle column
         var chronCard = new Panel { Position = new(404, 168), Size = new(352, 462) };
@@ -75,8 +79,11 @@ public sealed partial class NewsInboxView : Control
         AddChild(chronCard);
         ThemeTokens.MakeLabel(chronCard, "大事记与回溯入口", 16, 12, 320, 22, 14, ThemeTokens.GoldBright, font);
         chronCard.AddChild(new ColorRect { Position = new(16, 38), Size = new(320, 1), Color = ThemeTokens.BrassLine });
-        chronicleHost = new Control { Position = new(12, 46), Size = new(328, 404) };
-        chronCard.AddChild(chronicleHost);
+        var chronScroll = new ScrollContainer { Position = new(12, 46), Size = new(328, 404) };
+        chronCard.AddChild(chronScroll);
+        chronicleHost = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        chronicleHost.AddThemeConstantOverride("separation", 6);
+        chronScroll.AddChild(chronicleHost);
     }
 
     public void Bind(CampaignSession s)
@@ -103,63 +110,63 @@ public sealed partial class NewsInboxView : Control
         }
         epilogueBtn.Text = s.World.Complete ? "打开执政复盘 →" : "查看实时简报 →";
 
-        // Populate newspaper clippings
+        // Populate newspaper clippings (scrollable, distinguishes domestic vs overseas!)
         foreach (var child in newsHost.GetChildren()) child.QueueFree();
         var news = ScenarioEvents.BuildNewsFeed(s);
         if (news.Length == 0)
         {
-            ThemeTokens.MakeLabel(newsHost, "1936 年 1 月 1 日晨，尚无公开见报消息。\n请先处理《第一封回电》。", 8, 24, 320, 60, 13, ThemeTokens.PaperMuted, font,
+            var empty = ThemeTokens.MakeLabel(newsHost, "1936 年 1 月 1 日晨，尚无公开见报消息。\n请先处理《第一封回电》。", 0, 0, 316, 60, 13, ThemeTokens.PaperMuted, font,
                 HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+            empty.CustomMinimumSize = new(316, 60);
         }
         else
         {
-            int max = Math.Min(news.Length, 5);
-            for (int i = 0; i < max; i++)
+            foreach (var n in news)
             {
-                var n = news[i];
-                var item = new Panel { Position = new(0, i * 80), Size = new(336, 74) };
+                bool overseas = n.PaperName.Contains("海外");
+                var item = new Panel { CustomMinimumSize = new(318, 78) };
                 item.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(
-                    n.IsAlert ? new Color("f0ddd1") : new Color("faf3e2"),
-                    n.IsAlert ? ThemeTokens.Vermilion : ThemeTokens.PaperRule, 4, 1));
+                    n.IsAlert ? new Color("f0ddd1") : overseas ? new Color("e9eee9") : new Color("faf3e2"),
+                    n.IsAlert ? ThemeTokens.Vermilion : overseas ? new Color("4d7477") : ThemeTokens.PaperRule, 4, 1));
                 newsHost.AddChild(item);
 
-                ThemeTokens.MakeLabel(item, $"{n.PaperName}  ·  {n.Date:M月d日}", 10, 4, 316, 16, 10,
-                    n.IsAlert ? ThemeTokens.Vermilion : new Color("7d5b2d"), font);
-                ThemeTokens.MakeLabel(item, n.Headline, 10, 20, 316, 24, 12, ThemeTokens.PaperInk, font);
-                ThemeTokens.MakeLabel(item, n.Subhead, 10, 44, 316, 26, 10, ThemeTokens.PaperMuted, font,
+                ThemeTokens.MakeLabel(item, $"{n.PaperName}  ·  {n.Date:M月d日}", 10, 4, 298, 16, 10,
+                    n.IsAlert ? ThemeTokens.Vermilion : overseas ? new Color("275b5f") : new Color("7d5b2d"), font);
+                ThemeTokens.MakeLabel(item, n.Headline, 10, 20, 298, 24, 12, ThemeTokens.PaperInk, font);
+                ThemeTokens.MakeLabel(item, n.Subhead, 10, 44, 298, 28, 10, ThemeTokens.PaperMuted, font,
                     HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
             }
         }
 
-        // Populate chronicle entries with clickable retry fork buttons where checkpoint exists
+        // Populate all chronicle entries with clickable retry fork buttons where checkpoint exists
         foreach (var child in chronicleHost.GetChildren()) child.QueueFree();
         var chron = ScenarioEvents.BuildChronicle(s);
         if (chron.Length == 0)
         {
-            ThemeTokens.MakeLabel(chronicleHost, "推进首日后，所有决策、到货与预警将按时间顺序登记在此。", 8, 24, 310, 60, 12, ThemeTokens.Dim, font,
+            var emptyC = ThemeTokens.MakeLabel(chronicleHost, "推进首日后，所有决策、到货与预警将按时间顺序登记在此。", 0, 0, 308, 60, 12, ThemeTokens.Dim, font,
                 HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+            emptyC.CustomMinimumSize = new(308, 60);
         }
         else
         {
-            int max = Math.Min(chron.Length, 7);
-            for (int i = 0; i < max; i++)
+            foreach (var c in chron)
             {
-                var c = chron[i];
-                var row = new Panel { Position = new(0, i * 56), Size = new(328, 50) };
+                var row = new Panel { CustomMinimumSize = new(310, 54) };
                 row.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(
                     c.IsWarning ? new Color("3b1e1b") : new Color("14363c"),
                     c.IsWarning ? new Color("ef7e6288") : new Color("d7b06b30"), 4, 1));
                 chronicleHost.AddChild(row);
 
-                ThemeTokens.MakeLabel(row, $"D{c.Day:00} · {c.Title}", 10, 4, 240, 20, 12,
+                ThemeTokens.MakeLabel(row, $"D{c.Day:00} · {c.Title}", 10, 4, 228, 18, 12,
                     c.IsWarning ? ThemeTokens.Alert : ThemeTokens.GoldBright, font);
-                ThemeTokens.MakeLabel(row, c.Detail, 10, 24, 242, 22, 10, ThemeTokens.Foreground, font);
+                ThemeTokens.MakeLabel(row, c.Detail, 10, 23, 228, 28, 10, ThemeTokens.Foreground, font,
+                    HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
 
                 if (c.RetryCheckpointDay is int cpDay && s.Checkpoints.Any(cp => cp.Day == cpDay))
                 {
                     int targetDay = cpDay;
                     string lbl = c.Title;
-                    ThemeTokens.MakeButton(row, $"回D{cpDay}", 260, 11, 58, 28, 10, font,
+                    ThemeTokens.MakeButton(row, $"回D{cpDay}", 246, 12, 54, 28, 10, font,
                         () => ForkCheckpointRequested?.Invoke(targetDay, $"{lbl}前"));
                 }
             }

@@ -41,13 +41,13 @@ public sealed partial class GovernanceView : Panel
     {
         this.font = font;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 34;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
-        ThemeTokens.MakeLabel(this, "工业供应链与国内民生  /  GDD 04 · 07", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "国家工民治理署  /  供应链断供与民生清算", 22, 12, 320, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "断供恢复与社会治理总控台", 22, 30, 340, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 350, 36, 718, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -57,7 +57,9 @@ public sealed partial class GovernanceView : Panel
         left.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(left);
 
-        ThemeTokens.MakeLabel(left, "180 日控制件断供策略《第九十一件》（精卫 · 工业建设）", 14, 10, 508, 18, 11, ThemeTokens.Gold, font);
+        var supTip = ThemeTokens.MakeLabel(left, "180 日控制件断供策略《第九十一件》（精卫 · 工业建设）", 14, 10, 508, 18, 11, ThemeTokens.Gold, font);
+        supTip.MouseFilter = MouseFilterEnum.Stop;
+        supTip.TooltipText = "精密控制件是维持现代机车、机床与舰船大修的核心卡脖子部件。\n订单优先赚取外汇但易透支维修；国产替代早启动可在大战略中彻底摆脱断供。";
         (string Id, string Label)[] spList =
         [
             ("export_first", "订单优先"),

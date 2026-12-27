@@ -420,7 +420,7 @@ public static class MilitaryEngine
         var dir = overrideDirective ?? session.MilitaryDirective;
         var w = session.World;
         var r = session.Scenario.Rules;
-        bool escortActive = w.Plan.Escort && w.ActiveContract != "small" && w.Day >= r.SailDay && w.Day < 60;
+        bool escortActive = w.Plan.Escort && w.ActiveContract != "small" && w.Day >= r.SailDay && w.Day <= w.FleetBusyThrough;
         bool escortPlanned = w.Plan.Escort && w.ActiveContract != "small" && w.Day < r.SailDay;
 
         var formations = new StandingFormation[]
@@ -431,7 +431,7 @@ public static class MilitaryEngine
             new("A1", "华东制空联队", MilitaryDomain.Air, "MA", "S", "东海防空识别巡逻", false, 100, 100),
             new("A2", "南部预警联队", MilitaryDomain.Air, "MA", "F", "全域态势感知值班", false, 100, 100),
             new("S1", "东海航母打击群", MilitaryDomain.Sea, "MS", "S",
-                escortActive ? "远洋护航中（D32–D60占用）" : escortPlanned ? "已排定护航（D32启航）" : "留港战备待命",
+                escortActive ? $"远洋护航中（D{r.SailDay}–D{w.FleetBusyThrough}占用）" : escortPlanned ? $"已排定护航（D{r.SailDay}启航）" : "留港战备待命",
                 escortActive, 100, 100),
             new("S2", "远洋驱逐支队", MilitaryDomain.Sea, "MS", "S",
                 w.Rescued ? "近海救援归建待命" : "东海常规巡航", false, 100, 100)

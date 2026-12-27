@@ -41,13 +41,13 @@ public sealed partial class TheaterMapView : Panel
         this.font = font;
         this.topology = topology;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 34;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
-        ThemeTokens.MakeLabel(this, "第 07 阶段 P1 战区  /  12 陆区 · 3 海区 · 27 廊道", 22, 12, 340, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "战略地理总图  /  12 陆区 · 3 海区 · 27 廊道", 22, 12, 340, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "东亚十五区战略地图与多跳寻路", 22, 30, 360, 30, 22, ThemeTokens.PaperLight, font);
         headerMeta = ThemeTokens.MakeLabel(this, "", 380, 36, 688, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -208,9 +208,18 @@ internal sealed partial class TheaterCanvasWidget : Control
     private readonly Texture2D terrain;
     private TheaterSnapshot? snap;
     private string selectedId = "EC";
+    private float flowPhase;
 
     public event Action<string>? ZoneClicked;
     public event Action<string>? ZoneRightClicked;
+    public event Action<string>? ZoneHovered;
+
+    public override void _Process(double delta)
+    {
+        if (!IsVisibleInTree() || snap?.ActiveRoute.Reachable != true) return;
+        flowPhase += (float)delta * 0.72f;
+        QueueRedraw();
+    }
 
     public TheaterCanvasWidget(Font font, TheaterTopology map, Texture2D terrain)
     {
@@ -230,6 +239,26 @@ internal sealed partial class TheaterCanvasWidget : Control
 
     private Vector2 Pos(TheaterZone z) => new((float)z.X * Size.X, (float)z.Y * Size.Y);
 
+    private static string ShortZoneLabel(string id, string fullName) => id switch
+    {
+        "SEA" => "南洋",
+        "IND" => "荷油",
+        "FE" => "远东",
+        "KOR" => "朝鲜",
+        "JP" => "日本",
+        "YS" => "黄海",
+        "ES" => "东海",
+        "SS" => "南海",
+        "NE" => "东北",
+        "NC" => "华北",
+        "NW" => "西北",
+        "EC" => "华东",
+        "CC" => "华中",
+        "SW" => "西南",
+        "SC" => "华南",
+        _ => fullName.Length >= 2 ? fullName[..2] : fullName
+    };
+
     public override void _GuiInput(InputEvent ev)
     {
         if (ev is InputEventMouseButton { Pressed: true } mb)
@@ -248,13 +277,47 @@ internal sealed partial class TheaterCanvasWidget : Control
                 AcceptEvent();
             }
         }
+        else if (ev is InputEventMouseMotion mm)
+        {
+            string? hit = null;
+            float best = 28f;
+            foreach (var z in map.Zones)
+            {
+                float d = Pos(z).DistanceTo(mm.Position);
+                if (d < best) { best = d; hit = z.Id; }
+            }
+            if (hit != null)
+            {
+                var z = map.Zone(hit);
+                string kind = z.Sea ? "战略海区" : z.Owner == "CHN" ? "中国战区" : $"海外 ({z.Owner})";
+                TooltipText = $"{z.Name} [{z.Id}] · {kind}\n枢纽：{z.Hub}\n电网：{z.GridSupply} / 需求 {z.GridDemand} · 港容：{z.PortCapacity:N0}\n左键设为终点 · 右键切换封锁";
+                ZoneHovered?.Invoke(hit);
+            }
+            else
+            {
+                TooltipText = "";
+            }
+        }
     }
 
     public override void _Draw()
     {
-        // Background chart texture + subtle nautical vignette
-        DrawTextureRect(terrain, new Rect2(Vector2.Zero, Size), false);
-        DrawRect(new Rect2(Vector2.Zero, Size), new Color("071f277c"));
+        // Aspect-preserving cover crop for 16:9 terrain.png inside 632x492 canvas (no horizontal squashing!)
+        float texAspect = terrain.GetWidth() / (float)Math.Max(1, terrain.GetHeight());
+        float viewAspect = Size.X / MathF.Max(1f, Size.Y);
+        Rect2 srcRect;
+        if (texAspect > viewAspect)
+        {
+            float cropW = terrain.GetHeight() * viewAspect;
+            srcRect = new Rect2((terrain.GetWidth() - cropW) * 0.5f, 0, cropW, terrain.GetHeight());
+        }
+        else
+        {
+            float cropH = terrain.GetWidth() / viewAspect;
+            srcRect = new Rect2(0, (terrain.GetHeight() - cropH) * 0.5f, terrain.GetWidth(), cropH);
+        }
+        DrawTextureRectRegion(terrain, new Rect2(Vector2.Zero, Size), srcRect);
+        DrawRect(new Rect2(Vector2.Zero, Size), new Color("071f2782"));
 
         var blocked = new HashSet<string>(snap?.Directive.BlockedZones ?? [], StringComparer.Ordinal);
         var closed = new HashSet<string>(snap?.Directive.ClosedCorridors ?? [], StringComparer.Ordinal);
@@ -294,7 +357,7 @@ internal sealed partial class TheaterCanvasWidget : Control
             }
         }
 
-        // 2. Directional chevrons along active multi-hop route
+        // 2. Directional chevrons & animated logistics pulses along active multi-hop route
         if (snap?.ActiveRoute.Reachable == true)
         {
             foreach (var hop in snap.ActiveRoute.Hops)
@@ -305,6 +368,11 @@ internal sealed partial class TheaterCanvasWidget : Control
                 var dir = (b - a).Normalized();
                 var nrm = new Vector2(-dir.Y, dir.X);
                 DrawColoredPolygon([mid + dir * 7f, mid - dir * 5f + nrm * 5f, mid - dir * 5f - nrm * 5f], ThemeTokens.GoldBright);
+
+                float tPulse = flowPhase % 1f;
+                var dotPos = a.Lerp(b, tPulse);
+                DrawCircle(dotPos, 5.2f, new Color(ThemeTokens.GoldBright.R, ThemeTokens.GoldBright.G, ThemeTokens.GoldBright.B, 0.35f));
+                DrawCircle(dotPos, 2.8f, ThemeTokens.PaperLight);
             }
         }
 
@@ -329,7 +397,7 @@ internal sealed partial class TheaterCanvasWidget : Control
                 DrawCircle(p, r, fill);
                 DrawArc(p, r, 0, MathF.Tau, 8, rim, isBlk ? 2.4f : 1.5f, true);
                 DrawString(font, p + new Vector2(-22, 4), z.Id, HorizontalAlignment.Center, 44, 11, rim);
-                string sub = isBlk ? "封锁" : z.Name[..2];
+                string sub = isBlk ? "封锁" : ShortZoneLabel(z.Id, z.Name);
                 var tag = new Rect2(p + new Vector2(-24, r + 3), new Vector2(48, 16));
                 DrawRect(tag, isBlk ? new Color("5a1f18ee") : new Color("0a2024e0"));
                 DrawString(font, tag.Position + new Vector2(0, 12), sub, HorizontalAlignment.Center, 48, 10, isBlk ? ThemeTokens.Alert : ThemeTokens.Foreground);
@@ -347,7 +415,8 @@ internal sealed partial class TheaterCanvasWidget : Control
                 DrawString(font, p + new Vector2(-18, 4), z.Id, HorizontalAlignment.Center, 36, 10,
                     isFrom || isTo ? ThemeTokens.Ink : ThemeTokens.PaperLight);
 
-                string label = isChn ? z.Name[..2] : $"{z.Name[..2]}({z.Owner})";
+                string shortNm = ShortZoneLabel(z.Id, z.Name);
+                string label = isChn ? shortNm : $"{shortNm}({z.Owner})";
                 float lw = isChn ? 46f : 72f;
                 var plate = new Rect2(p + new Vector2(-lw * 0.5f, r + 3), new Vector2(lw, 17));
                 DrawRect(plate, new Color("081b1fea"));

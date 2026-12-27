@@ -53,10 +53,48 @@ public sealed record GrandCampaignState(
     GrandYearlyPoint[] YearlyHistory,
     string[] TriggeredEventIds,
     GrandDecisionPrompt? PendingDecision = null,
-    string? CustomOrderOverride = null)
+    string? CustomOrderOverride = null,
+    string[]? CompletedProjects = null)
 {
     public double Satisfaction => SatisfactionPermille / 100.0;
     public bool Reached1949End => Date >= new DateOnly(1949, 12, 31);
+    public bool HasProject(string id) => CompletedProjects?.Contains(id, StringComparer.Ordinal) ?? false;
+}
+
+public sealed record GrandProjectSpec(
+    string Id,
+    string ShortName,
+    string Title,
+    string EffectSummary,
+    int TreasuryCost,
+    int GoodsCost,
+    int FuelCost,
+    int ControlBonus = 0,
+    int SubProgressBonus = 0,
+    int SatisfactionBonus = 0,
+    int TrustBonus = 0,
+    bool ClearsSeaBlockade = false);
+
+public static class GrandProjectCatalog
+{
+    public static readonly GrandProjectSpec[] All =
+    [
+        new("proj_nw_oil", "西北油田扩产", "西北油田与煤制油扩产工程",
+            "永久 +28 油/日（国内稳定供给，不受海封锁制约）",
+            TreasuryCost: 12000, GoodsCost: 1200, FuelCost: 0),
+        new("proj_uhv_grid", "全国特高压网", "全国特高压电网与电铁提速工程",
+            "永久 -16 基础油耗/日 · 满意度 +2.00",
+            TreasuryCost: 10000, GoodsCost: 1500, FuelCost: 0, SatisfactionBonus: 200),
+        new("proj_control_fab", "母机替代基地", "国产精密母机与控制件基地",
+            "立增控制件 +120 · 国产替代进度 +40%",
+            TreasuryCost: 14000, GoodsCost: 1000, FuelCost: 0, ControlBonus: 120, SubProgressBonus: 40),
+        new("proj_ocean_escort", "舰队破封护航", "远洋舰队破封护航巡航",
+            "解除东海/南海海区封锁 · 战备回满 · 信任 +4",
+            TreasuryCost: 6000, GoodsCost: 0, FuelCost: 2500, TrustBonus: 4, ClearsSeaBlockade: true)
+    ];
+
+    public static GrandProjectSpec Find(string id) =>
+        All.SingleOrDefault(p => p.Id == id) ?? throw new ArgumentException($"未知国家工程编号: {id}");
 }
 
 /// <summary>
@@ -143,6 +181,8 @@ public static class GrandCampaignEngine
 
         bool esBlocked = session.TheaterDirective.BlockedZones?.Contains("ES") ?? false;
         bool ssBlocked = session.TheaterDirective.BlockedZones?.Contains("SS") ?? false;
+        bool theaterReachable = theater.ActiveRoute.Reachable;
+        bool ecGridTight = theater.ChinaGrids.Any(g => g.ZoneId == "EC" && g.EffectiveMargin < 10);
         bool domesticProject = gov.ActiveSupplyPlan.Project == SupplyProjectKind.Domestic;
         bool barterProject = gov.ActiveSupplyPlan.Project == SupplyProjectKind.Trade;
         bool electricRail = session.World.ActiveContract == "rail" || gov.Directive.EffectiveCity.ElectricTransit;
@@ -168,6 +208,10 @@ public static class GrandCampaignEngine
         string? customOrder = cur.CustomOrderOverride;
         int day = cur.Day;
         var date = cur.Date;
+
+        var completedProjects = new HashSet<string>(cur.CompletedProjects ?? [], StringComparer.Ordinal);
+        bool hasNwOil = completedProjects.Contains("proj_nw_oil");
+        bool hasUhvGrid = completedProjects.Contains("proj_uhv_grid");
 
         for (int step = 0; step < days; step++)
         {
@@ -195,17 +239,17 @@ public static class GrandCampaignEngine
             int coalitionPenaltyPct = coalIdx >= (int)CoalitionStage.TradeRestrictions ? 42
                 : coalIdx >= (int)CoalitionStage.CommonNote ? 16 : 0;
 
-            int baseSeaImport = ssBlocked ? 0
+            int baseSeaImport = (ssBlocked || !theaterReachable) ? 0
                 : esBlocked ? 62   // Detour via South China Sea -> Pearl River Delta -> inland rail!
                 : 96;              // Direct Borneo -> East China Sea -> Shanghai tanker flow
             int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100;
 
             // Domestic refining + Northwest/Daqing energy expansion vs progressive multi-year industrial/civil demand
             int yearsElapsed = Math.Max(0, date.Year - 1936);
-            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0);
+            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasNwOil ? 28 : 0);
 
             int yearDemandGrowth = Math.Min(91, yearsElapsed * (electricRail ? 5 : 7));
-            int baseFuelDemand = (electricRail ? 98 : 118) + yearDemandGrowth;
+            int baseFuelDemand = Math.Max(40, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasUhvGrid ? 16 : 0));
             int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked ? 1 : 0;
             int milFuel = milMobilized == 1 ? 30 : 14;
             int milGoods = milMobilized == 1 ? 14 : 4;
@@ -349,13 +393,56 @@ public static class GrandCampaignEngine
             YearlyHistory: yearly.ToArray(),
             TriggeredEventIds: triggered.Order(StringComparer.Ordinal).ToArray(),
             PendingDecision: pendingDecision,
-            CustomOrderOverride: customOrder);
+            CustomOrderOverride: customOrder,
+            CompletedProjects: completedProjects.Order(StringComparer.Ordinal).ToArray());
 
         void AddEvent(string id, string era, string title, string cause, string impact, bool isAlert = false)
         {
             if (!triggered.Add(id)) return;
             chronicle.Add(new GrandHistoryEvent(day, date, era, title, cause, impact, isAlert));
         }
+    }
+
+    public static (GrandCampaignState State, GrandProjectSpec Project) ApplyProject(GrandCampaignState state, string projectId)
+    {
+        var proj = GrandProjectCatalog.Find(projectId);
+        var done = new HashSet<string>(state.CompletedProjects ?? [], StringComparer.Ordinal);
+        if (done.Contains(proj.Id))
+            throw new InvalidOperationException($"国家工程《{proj.Title}》已建成投产，无需重复建设。");
+        if (state.Treasury < proj.TreasuryCost)
+            throw new InvalidOperationException($"财政不足（需 {proj.TreasuryCost:N0}，现存 {state.Treasury:N0}）。");
+        if (state.Goods < proj.GoodsCost)
+            throw new InvalidOperationException($"工业品不足（需 {proj.GoodsCost:N0} 件，现存 {state.Goods:N0} 件）。");
+        if (state.Fuel < proj.FuelCost)
+            throw new InvalidOperationException($"燃油不足（需 {proj.FuelCost:N0} 份，现存 {state.Fuel:N0} 份）。");
+
+        done.Add(proj.Id);
+        int nextSub = Math.Min(100, state.DomesticSubstitutionProgress + proj.SubProgressBonus);
+        bool nextSubDone = state.SubstitutionComplete || nextSub >= 100;
+        var entry = new GrandHistoryEvent(
+            state.Day,
+            state.Date,
+            $"{state.Date.Year} 国家工程",
+            $"《{proj.Title}竣工投产》",
+            $"投入财政 {proj.TreasuryCost:N0} · 工业品 {proj.GoodsCost:N0} · 燃油 {proj.FuelCost:N0}。",
+            $"永久实效：{proj.EffectSummary}",
+            IsAlert: false);
+
+        var nextState = state with
+        {
+            Treasury = state.Treasury - proj.TreasuryCost,
+            Goods = state.Goods - proj.GoodsCost,
+            Fuel = state.Fuel - proj.FuelCost,
+            ControlUnits = Math.Clamp(state.ControlUnits + proj.ControlBonus, 0, 2000),
+            DomesticSubstitutionProgress = nextSub,
+            SubstitutionComplete = nextSubDone,
+            SatisfactionPermille = Math.Clamp(state.SatisfactionPermille + proj.SatisfactionBonus, 1500, 9900),
+            Trust = Math.Clamp(state.Trust + proj.TrustBonus, 0, 100),
+            MilitaryReadinessPct = proj.ClearsSeaBlockade ? 100 : state.MilitaryReadinessPct,
+            CompletedProjects = done.Order(StringComparer.Ordinal).ToArray(),
+            Chronicle = state.Chronicle.Append(entry).ToArray()
+        };
+        return (nextState, proj);
     }
 
     public static (GrandCampaignState NextState, GrandChoice AppliedChoice) ResolveDecision(

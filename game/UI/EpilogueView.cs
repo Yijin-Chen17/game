@@ -132,8 +132,12 @@ public sealed partial class EpilogueView : Control
 
         ThemeTokens.MakeLabel(rightCard, "90 日大事记与决策年表（点击条目核查当日账本）", 18, 14, 448, 24, 14, ThemeTokens.GoldBright, font);
         rightCard.AddChild(new ColorRect { Position = new(18, 42), Size = new(448, 1), Color = ThemeTokens.BrassLine });
-        chronicleList = new Control { Position = new(14, 48), Size = new(456, 304) };
-        rightCard.AddChild(chronicleList);
+        var chronScroll = new ScrollContainer { Position = new(14, 48), Size = new(456, 304) };
+        rightCard.AddChild(chronScroll);
+        var chronVBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        chronVBox.AddThemeConstantOverride("separation", 5);
+        chronScroll.AddChild(chronVBox);
+        chronicleList = chronVBox;
 
         var auditBox = new Panel { Position = new(14, 358), Size = new(456, 50) };
         auditBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("091e22"), ThemeTokens.BrassLine, 4, 1));
@@ -176,15 +180,12 @@ public sealed partial class EpilogueView : Control
         retryBranchBtn.Text = ep.RecommendedRetryDay is int d ? $"从 D{d} 前开分支 →" : "暂无回溯节点";
 
         foreach (var child in chronicleList.GetChildren()) child.QueueFree();
-        int maxRows = Math.Min(ep.Chronicle.Length, 7);
-        for (int i = 0; i < maxRows; i++)
+        for (int i = 0; i < ep.Chronicle.Length; i++)
         {
             var entry = ep.Chronicle[i];
-            int y = i * 43;
             var row = new Button
             {
-                Position = new(0, y),
-                Size = new(456, 38),
+                CustomMinimumSize = new(436, 40),
                 MouseDefaultCursorShape = CursorShape.PointingHand
             };
             var st = ThemeTokens.MakeFlat(
@@ -197,9 +198,9 @@ public sealed partial class EpilogueView : Control
             chronicleList.AddChild(row);
 
             ThemeTokens.MakeLabel(row, $"D{entry.Day:00}", 8, 3, 38, 16, 11, entry.IsWarning ? ThemeTokens.Alert : ThemeTokens.Gold, font);
-            ThemeTokens.MakeLabel(row, entry.Category, 8, 19, 38, 15, 10, ThemeTokens.Dim, font);
+            ThemeTokens.MakeLabel(row, entry.Category, 8, 20, 38, 15, 10, ThemeTokens.Dim, font);
             ThemeTokens.MakeLabel(row, entry.Title, 52, 3, 180, 17, 12, ThemeTokens.PaperLight, font);
-            ThemeTokens.MakeLabel(row, entry.Detail, 52, 19, 396, 16, 10, entry.IsWarning ? new Color("ffc9b9") : ThemeTokens.Dim, font);
+            ThemeTokens.MakeLabel(row, entry.Detail, 52, 20, 376, 16, 10, entry.IsWarning ? new Color("ffc9b9") : ThemeTokens.Dim, font);
         }
 
         var firstWarn = Array.Find(ep.Chronicle, c => c.IsWarning);

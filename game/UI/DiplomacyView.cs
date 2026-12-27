@@ -55,14 +55,14 @@ public sealed partial class DiplomacyView : Panel
         this.font = font;
         this.qingniaoPortrait = qingniaoPortrait;
 
-        Position = new(100, 118);
+        Position = new(245, 118);
         Size = new(1130, 656);
         Visible = false;
         ZIndex = 34;
         AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f8"), ThemeTokens.Brass, 8, 2, 18, new(0, 6)));
 
         // Top header
-        ThemeTokens.MakeLabel(this, "外事与情报暴露  /  GDD 03 · 06", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(this, "外事与情报司  /  七国动态与主动公开", 22, 12, 280, 18, 11, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "七国反应与主动公开规划器", 22, 30, 320, 30, 22, ThemeTokens.PaperLight, font);
         coalitionMeta = ThemeTokens.MakeLabel(this, "", 346, 36, 720, 22, 12, ThemeTokens.Mint, font, HorizontalAlignment.Right);
         ThemeTokens.MakeButton(this, "×", 1080, 16, 32, 32, 18, font, () => CloseRequested?.Invoke());
@@ -76,7 +76,9 @@ public sealed partial class DiplomacyView : Panel
         leftPanel.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
         AddChild(leftPanel);
 
-        ThemeTokens.MakeLabel(leftPanel, "七大列强五维认知（A 异常 · E 工业 · M 军力 · F 未来 · L 依赖）与国内四派态势", 14, 10, 546, 20, 12, ThemeTokens.Gold, font);
+        var leftTitle = ThemeTokens.MakeLabel(leftPanel, "七大列强五维认知（A 异常 · E 工业 · M 军力 · F 未来 · L 依赖）与国内四派态势", 14, 10, 546, 20, 12, ThemeTokens.Gold, font);
+        leftTitle.MouseFilter = MouseFilterEnum.Stop;
+        leftTitle.TooltipText = "A 异常认知：确认时空异象程度\nE 工业认知：对现代工业产能的评估\nM 军力认知：对现代海空陆代差的敬畏\nF 未来认知：掌握历史档案信息程度\nL 依赖度：对我方能源/机床/贸易的依存\n国内四派：行政 / 安全 / 工商 / 舆论";
         matrixWidget = new PowerMatrixWidget(font) { Position = new(10, 36), Size = new(554, 400) };
         leftPanel.AddChild(matrixWidget);
 
@@ -96,7 +98,7 @@ public sealed partial class DiplomacyView : Panel
         rightPanel.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0f2b30"), ThemeTokens.BrassLine, 6, 1));
         AddChild(rightPanel);
 
-        ThemeTokens.MakeLabel(rightPanel, "政策预设（GDD 06 五类路线）", 14, 10, 220, 18, 11, ThemeTokens.Gold, font);
+        ThemeTokens.MakeLabel(rightPanel, "政策预设（五类外事公开路线）", 14, 10, 220, 18, 11, ThemeTokens.Gold, font);
         (DisclosurePolicyPreset Preset, string Name)[] presets =
         [
             (DisclosurePolicyPreset.CautiousContact, "谨慎接触"),

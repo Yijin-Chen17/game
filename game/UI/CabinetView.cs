@@ -27,7 +27,7 @@ public sealed record MinisterProfile(
 /// </summary>
 public sealed partial class CabinetView : Control
 {
-    public enum CabinetTab { Briefing, Deliberation }
+    public enum CabinetTab { Briefing, Deliberation, Lore }
 
     private readonly Font font;
     private readonly ImageTexture[] portraits;
@@ -38,8 +38,12 @@ public sealed partial class CabinetView : Control
     private string selectedProposalId = "prop_sowing_full";
     private MinisterProfile[] profiles = [];
 
-    private Button tabBriefing = null!, tabDelib = null!;
-    private Control briefingPane = null!, delibPane = null!;
+    private Button tabBriefing = null!, tabDelib = null!, tabLore = null!;
+    private Control briefingPane = null!, delibPane = null!, lorePane = null!;
+    private Label debateTitleLbl = null!, debateSettingLbl = null!;
+    private VBoxContainer debateBox = null!, codexBox = null!;
+    private string activeCodexCat = "全部";
+    private readonly List<(string Cat, Button Btn)> codexCatBtns = [];
 
     // Briefing widgets
     private readonly List<Panel> activeRings = [];
@@ -68,8 +72,9 @@ public sealed partial class CabinetView : Control
     {
         this.font = font;
         this.portraits = portraits;
-        Position = new(100, 118);
+        Position = new(248, 114);
         Size = new(1124, 654);
+        ZIndex = 34;
         Visible = false;
         Build();
     }
@@ -180,12 +185,109 @@ public sealed partial class CabinetView : Control
         ThemeTokens.MakeLabel(this, "国家协调委员会  /  神兽内阁", 28, 16, 300, 20, 12, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(this, "内阁议事厅", 28, 36, 220, 34, 26, ThemeTokens.PaperLight, font);
 
-        tabBriefing = ThemeTokens.MakeButton(this, "晨会咨询（六席）", 272, 28, 162, 36, 13, font, () => SetTab(CabinetTab.Briefing));
-        tabDelib = ThemeTokens.MakeButton(this, "正式审议（五席表决）", 446, 28, 182, 36, 13, font, () => SetTab(CabinetTab.Deliberation));
+        tabBriefing = ThemeTokens.MakeButton(this, "晨会咨询（六席）", 272, 28, 152, 36, 13, font, () => SetTab(CabinetTab.Briefing));
+        tabDelib = ThemeTokens.MakeButton(this, "正式审议（五席表决）", 434, 28, 174, 36, 13, font, () => SetTab(CabinetTab.Deliberation));
+        tabLore = ThemeTokens.MakeButton(this, "议事录与时代百科", 618, 28, 156, 36, 13, font, () => SetTab(CabinetTab.Lore));
         ThemeTokens.MakeButton(this, "关闭", 1018, 26, 78, 36, 14, font, () => CloseRequested?.Invoke());
 
         BuildBriefingPane();
         BuildDeliberationPane();
+        BuildLorePane();
+    }
+
+    private void BuildLorePane()
+    {
+        lorePane = new Control { Position = Vector2.Zero, Size = Size, Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        AddChild(lorePane);
+
+        // Left: Live Six-Beast Roundtable Debate script
+        var leftCard = new Panel { Position = new(28, 86), Size = new(540, 540) };
+        leftCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
+        lorePane.AddChild(leftCard);
+
+        ThemeTokens.MakeLabel(leftCard, "内阁圆桌实录 · 随当前局势动态生成", 18, 12, 360, 18, 11, ThemeTokens.Vermilion, font);
+        debateTitleLbl = ThemeTokens.MakeLabel(leftCard, "", 18, 30, 504, 30, 22, ThemeTokens.PaperInk, font);
+        debateSettingLbl = ThemeTokens.MakeLabel(leftCard, "", 18, 60, 504, 18, 11, ThemeTokens.PaperMuted, font);
+        leftCard.AddChild(new ColorRect { Position = new(18, 84), Size = new(504, 1), Color = ThemeTokens.PaperRule, MouseFilter = MouseFilterEnum.Ignore });
+
+        var dScroll = new ScrollContainer { Position = new(18, 94), Size = new(504, 430) };
+        leftCard.AddChild(dScroll);
+        debateBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        debateBox.AddThemeConstantOverride("separation", 12);
+        dScroll.AddChild(debateBox);
+
+        // Right: Worldbuilding Codex with category filters
+        var rightCard = new Panel { Position = new(584, 86), Size = new(512, 540) };
+        rightCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0d262b"), ThemeTokens.BrassLine, 6, 1));
+        lorePane.AddChild(rightCard);
+
+        ThemeTokens.MakeLabel(rightCard, "《潮汐 1936》世界观与时代设定档案", 16, 12, 360, 20, 13, ThemeTokens.GoldBright, font);
+        string[] cats = ["全部", "穿越边界", "神兽内阁", "代差图鉴", "列强棋局"];
+        for (int i = 0; i < cats.Length; i++)
+        {
+            string cat = cats[i];
+            var cb = ThemeTokens.MakeButton(rightCard, cat, 16 + i * 96, 38, 88, 26, 11, font, () =>
+            {
+                activeCodexCat = cat;
+                RefreshLorePane();
+            });
+            codexCatBtns.Add((cat, cb));
+        }
+        rightCard.AddChild(new ColorRect { Position = new(16, 72), Size = new(480, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
+
+        var cScroll = new ScrollContainer { Position = new(16, 82), Size = new(480, 444) };
+        rightCard.AddChild(cScroll);
+        codexBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        codexBox.AddThemeConstantOverride("separation", 8);
+        cScroll.AddChild(codexBox);
+    }
+
+    private void RefreshLorePane()
+    {
+        foreach (var child in debateBox.GetChildren()) child.QueueFree();
+        if (boundSession != null)
+        {
+            var scene = NarrativeLore.BuildCabinetDebate(boundSession);
+            debateTitleLbl.Text = scene.Title;
+            debateSettingLbl.Text = scene.Setting;
+            foreach (var ln in scene.Lines)
+            {
+                var row = new Panel { CustomMinimumSize = new(484, 92) };
+                row.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("faf3e2"), ThemeTokens.PaperBorder, 5, 1));
+                debateBox.AddChild(row);
+
+                var face = new CirclePortrait { Position = new(12, 16), Size = new(56, 56), RimColor = ThemeTokens.Brass, RimWidth = 1.8f };
+                face.SetTexture(portraits[Math.Clamp(ln.AdvisorIndex, 0, portraits.Length - 1)]);
+                row.AddChild(face);
+
+                ThemeTokens.MakeLabel(row, $"{ln.Name}  ·  {ln.Role}", 80, 8, 280, 20, 12, ThemeTokens.PaperInk, font);
+                if (!string.IsNullOrEmpty(ln.DataTag))
+                {
+                    ThemeTokens.MakeLabel(row, ln.DataTag, 350, 8, 122, 20, 10, ThemeTokens.Vermilion, font, HorizontalAlignment.Right);
+                }
+                ThemeTokens.MakeLabel(row, $"“{ln.Line}”", 80, 30, 392, 54, 12, new Color("2a4242"), font,
+                    HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+            }
+        }
+
+        foreach (var (cat, btn) in codexCatBtns)
+            ThemeTokens.StyleButton(btn, cat == activeCodexCat);
+
+        foreach (var child in codexBox.GetChildren()) child.QueueFree();
+        var items = activeCodexCat == "全部"
+            ? NarrativeLore.WorldCodexEntries
+            : NarrativeLore.WorldCodexEntries.Where(e => e.Category == activeCodexCat).ToArray();
+        foreach (var e in items)
+        {
+            var card = new Panel { CustomMinimumSize = new(460, 78) };
+            card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("12343a"), new Color("d7b06b40"), 5, 1));
+            codexBox.AddChild(card);
+
+            ThemeTokens.MakeLabel(card, e.Title, 12, 6, 330, 20, 13, ThemeTokens.GoldBright, font);
+            ThemeTokens.MakeLabel(card, $"{e.Category} · {e.Tag}", 320, 7, 128, 18, 10, ThemeTokens.Mint, font, HorizontalAlignment.Right);
+            ThemeTokens.MakeLabel(card, e.Summary, 12, 28, 436, 44, 11, ThemeTokens.Foreground, font,
+                HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+        }
     }
 
     private void BuildBriefingPane()
@@ -364,8 +466,10 @@ public sealed partial class CabinetView : Control
     {
         ThemeTokens.StyleButton(tabBriefing, tab == CabinetTab.Briefing);
         ThemeTokens.StyleButton(tabDelib, tab == CabinetTab.Deliberation);
+        ThemeTokens.StyleButton(tabLore, tab == CabinetTab.Lore);
         briefingPane.Visible = tab == CabinetTab.Briefing;
         delibPane.Visible = tab == CabinetTab.Deliberation;
+        lorePane.Visible = tab == CabinetTab.Lore;
 
         if (profiles.Length == 6 && briefingPane.Visible)
         {
@@ -395,6 +499,9 @@ public sealed partial class CabinetView : Control
 
         if (delibPane.Visible && boundSession != null)
             RefreshDeliberation();
+
+        if (lorePane.Visible && boundSession != null)
+            RefreshLorePane();
     }
 
     private void RefreshDeliberation()

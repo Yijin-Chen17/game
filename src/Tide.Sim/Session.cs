@@ -66,17 +66,50 @@ public sealed class CampaignSession
     private readonly HashSet<string> resolvedEventIds = new(StringComparer.Ordinal);
     private readonly List<DisclosurePlan> disclosures = [];
 
-    public DiplomacySnapshot EvaluateDiplomacy(int? targetDay = null) =>
-        DiplomacyEngine.EvaluateSession(this, targetDay);
+    private (Revision Rev, DiplomacySnapshot Snap)? cachedDip;
+    private (Revision Rev, MilitarySnapshot Snap)? cachedMil;
+    private (Revision Rev, GovernanceSnapshot Snap)? cachedGov;
+    private (Revision Rev, StrategySnapshot Snap)? cachedStrat;
 
-    public MilitarySnapshot EvaluateMilitary(MilitaryDirective? overrideDirective = null) =>
-        MilitaryEngine.EvaluateSession(this, overrideDirective);
+    public DiplomacySnapshot EvaluateDiplomacy(int? targetDay = null)
+    {
+        if (targetDay != null) return DiplomacyEngine.EvaluateSession(this, targetDay);
+        var rev = CurrentRevision;
+        if (cachedDip is { } c && c.Rev == rev) return c.Snap;
+        var snap = DiplomacyEngine.EvaluateSession(this, null);
+        cachedDip = (rev, snap);
+        return snap;
+    }
 
-    public GovernanceSnapshot EvaluateGovernance(GovernanceDirective? overrideDirective = null) =>
-        IndustrySocietyEngine.EvaluateSession(this, overrideDirective);
+    public MilitarySnapshot EvaluateMilitary(MilitaryDirective? overrideDirective = null)
+    {
+        if (overrideDirective != null) return MilitaryEngine.EvaluateSession(this, overrideDirective);
+        var rev = CurrentRevision;
+        if (cachedMil is { } c && c.Rev == rev) return c.Snap;
+        var snap = MilitaryEngine.EvaluateSession(this, null);
+        cachedMil = (rev, snap);
+        return snap;
+    }
 
-    public StrategySnapshot EvaluateStrategy(StrategyDirective? overrideDirective = null) =>
-        HistoryStrategyEngine.EvaluateSession(this, overrideDirective);
+    public GovernanceSnapshot EvaluateGovernance(GovernanceDirective? overrideDirective = null)
+    {
+        if (overrideDirective != null) return IndustrySocietyEngine.EvaluateSession(this, overrideDirective);
+        var rev = CurrentRevision;
+        if (cachedGov is { } c && c.Rev == rev) return c.Snap;
+        var snap = IndustrySocietyEngine.EvaluateSession(this, null);
+        cachedGov = (rev, snap);
+        return snap;
+    }
+
+    public StrategySnapshot EvaluateStrategy(StrategyDirective? overrideDirective = null)
+    {
+        if (overrideDirective != null) return HistoryStrategyEngine.EvaluateSession(this, overrideDirective);
+        var rev = CurrentRevision;
+        if (cachedStrat is { } c && c.Rev == rev) return c.Snap;
+        var snap = HistoryStrategyEngine.EvaluateSession(this, null);
+        cachedStrat = (rev, snap);
+        return snap;
+    }
 
     public TheaterSnapshot EvaluateTheater(TheaterTopology topology, TheaterDirective? overrideDirective = null) =>
         TheaterMapEngine.EvaluateSession(this, topology, overrideDirective);
@@ -178,7 +211,8 @@ public sealed class CampaignSession
 
         // Allow Grand Campaign commands even after Day 90 P0 completion!
         if (World.Complete && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
-            or CommandKind.ResolveGrandDecision or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder
+            or CommandKind.ResolveGrandDecision or CommandKind.LaunchGrandProject
+            or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder
             or CommandKind.SetMilitaryOrder or CommandKind.SetGovernanceOrder))
         {
             return new CommandReceipt(
@@ -403,6 +437,9 @@ public sealed class CampaignSession
 
     public CommandReceipt ResolveGrandDecision(string choiceId, string issuer = "player") =>
         Submit(CommandEnvelope.ResolveGrandDecision(NextRequestId(issuer), choiceId), CurrentRevision);
+
+    public CommandReceipt LaunchGrandProject(string projectId, string issuer = "player") =>
+        Submit(CommandEnvelope.GrandProject(NextRequestId(issuer), projectId), CurrentRevision);
 
     private (bool Ok, RejectReason Reason, string Message) TryApply(CommandEnvelope envelope)
     {
@@ -638,6 +675,28 @@ public sealed class CampaignSession
                         TheaterDirective = TheaterDirective with { BlockedZones = [] };
                     }
                     return (true, RejectReason.None, $"已拍板：{applied.Title}（{applied.Consequence}）");
+                }
+                catch (ArgumentException ex)
+                {
+                    return (false, RejectReason.InvalidParameter, ex.Message);
+                }
+
+            case CommandKind.LaunchGrandProject:
+                if (GrandCampaign is not { Active: true })
+                    return (false, RejectReason.NotFound, "尚未进入 1936–1949 大战略续局，无法开工国家工程。");
+                if (string.IsNullOrWhiteSpace(p.GrandProjectId))
+                    return (false, RejectReason.InvalidParameter, "缺少国家工程编号。");
+                try
+                {
+                    var (projState, proj) = GrandCampaignEngine.ApplyProject(GrandCampaign, p.GrandProjectId);
+                    GrandCampaign = projState;
+                    if (proj.ClearsSeaBlockade)
+                        TheaterDirective = TheaterDirective with { BlockedZones = [] };
+                    return (true, RejectReason.None, $"国家工程《{proj.Title}》竣工：{proj.EffectSummary}");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return (false, RejectReason.InsufficientResource, ex.Message);
                 }
                 catch (ArgumentException ex)
                 {

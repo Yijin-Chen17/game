@@ -41,6 +41,7 @@ public sealed partial class MapCanvas : Control
     private bool movedDuringDrag;
 
     private float animTime;
+    private float redrawAccum;
 
     public event Action<string>? NodeSelected;
     public event Action<string>? RouteSelected;
@@ -200,9 +201,25 @@ public sealed partial class MapCanvas : Control
         float dt = (float)delta;
         animTime += dt * (isPlaying ? 1.8f : 0.75f);
         float lerpAmt = 1f - MathF.Exp(-dt * 9.5f);
+        bool moving = MathF.Abs(camZoom - targetZoom) > 0.0005f || camCenter.DistanceSquaredTo(targetCenter) > 0.25f;
         camZoom = Mathf.Lerp(camZoom, targetZoom, lerpAmt);
         camCenter = camCenter.Lerp(targetCenter, lerpAmt);
-        QueueRedraw();
+
+        // Throttle ambient redraws when paused and stationary (~15 FPS) to cut idle CPU usage
+        if (isPlaying || moving || draftPreview.Active || hoveredSite != null || hoveredRoute != null)
+        {
+            redrawAccum = 0f;
+            QueueRedraw();
+        }
+        else
+        {
+            redrawAccum += dt;
+            if (redrawAccum >= 0.065f)
+            {
+                redrawAccum = 0f;
+                QueueRedraw();
+            }
+        }
     }
 
     public override void _GuiInput(InputEvent ev)
@@ -473,10 +490,13 @@ public sealed partial class MapCanvas : Control
         DrawRect(new Rect2(0, 0, Size.X, 110), new Color(0.02f, 0.08f, 0.09f, 0.42f));
         DrawRect(new Rect2(0, Size.Y - 120, Size.X, 120), new Color(0.02f, 0.08f, 0.09f, 0.50f));
 
-        // 5. Ambient cartographic labels (low contrast so they enrich without competing)
+        // 5. Ambient cartographic labels & subtle nautical wave lines
+        DrawAmbientCurrents();
         DrawMapLabel("黄  海", new(970, 290), 22, new(0.76f, 0.90f, 0.89f, 0.36f));
         DrawMapLabel("东  海", new(1020, 520), 24, new(0.76f, 0.90f, 0.89f, 0.38f));
         DrawMapLabel("华 中", new(470, 480), 26, new(0.11f, 0.19f, 0.18f, 0.38f));
+        DrawCompassRose(new Vector2(1174, 718));
+        DrawLensLegendBadge();
 
         // 6. Routes (casing + track + animated flows)
         foreach (var edge in scenario.Routes)
@@ -692,6 +712,57 @@ public sealed partial class MapCanvas : Control
         }
     }
 
+    private void DrawAmbientCurrents()
+    {
+        Color waveCol = new(0.74f, 0.90f, 0.89f, 0.12f);
+        for (int i = 0; i < 4; i++)
+        {
+            float baseX = 950 + i * 72 + MathF.Sin(animTime * 0.6f + i) * 6f;
+            float baseY = 340 + i * 86;
+            var p0 = WorldToScreen(new(baseX, baseY));
+            var p1 = WorldToScreen(new(baseX + 46, baseY + 6));
+            DrawLine(p0, p1, waveCol, 1.2f, true);
+        }
+    }
+
+    private void DrawCompassRose(Vector2 screenCenter)
+    {
+        float r = 34f;
+        Color goldSoft = new(ThemeTokens.Brass.R, ThemeTokens.Brass.G, ThemeTokens.Brass.B, 0.38f);
+        Color goldHi = new(ThemeTokens.GoldBright.R, ThemeTokens.GoldBright.G, ThemeTokens.GoldBright.B, 0.52f);
+        DrawCircle(screenCenter, r + 4f, new Color(0.03f, 0.10f, 0.12f, 0.42f));
+        DrawArc(screenCenter, r, 0, MathF.Tau, 32, goldSoft, 1.2f, true);
+        DrawArc(screenCenter, r - 6f, 0, MathF.Tau, 24, new Color(goldSoft.R, goldSoft.G, goldSoft.B, 0.22f), 0.9f, true);
+        float spin = MathF.Sin(animTime * 0.25f) * 0.03f;
+        for (int i = 0; i < 4; i++)
+        {
+            float ang = i * MathF.PI * 0.5f - MathF.PI * 0.5f + spin;
+            var dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            var nrm = new Vector2(-dir.Y, dir.X);
+            DrawColoredPolygon([screenCenter + dir * (r - 2f), screenCenter + nrm * 4.5f, screenCenter], i == 0 ? goldHi : goldSoft);
+            DrawColoredPolygon([screenCenter + dir * (r - 2f), screenCenter - nrm * 4.5f, screenCenter], new Color(goldSoft.R, goldSoft.G, goldSoft.B, 0.20f));
+        }
+        DrawString(font, screenCenter + new Vector2(-10, -r - 6), "N", HorizontalAlignment.Center, 20, 11, goldHi);
+    }
+
+    private void DrawLensLegendBadge()
+    {
+        (string Title, Color Dot, string Detail) = lens switch
+        {
+            MapLens.Fuel => ("燃油图例", ThemeTokens.Gold, "金环：可调拨油 · 琥珀：硬预留"),
+            MapLens.Grain => ("粮食图例", ThemeTokens.Mint, "青环：储粮占比 · 支线：口粮调运"),
+            MapLens.Risk => ("风险图例", ThemeTokens.Alert, "红脉：高拥堵/封锁 · 琥珀：海运敞口"),
+            MapLens.Diplomacy => ("外交图层", new Color("86c5da"), "七国徽章：A/E/M暴露与联署投票"),
+            MapLens.Military => ("军务图层", ThemeTokens.Mint, "现役七支编队组织度与护航占用"),
+            _ => ("综合海陆图", ThemeTokens.Brass, "点击节点检视 · 点击线路看时刻表")
+        };
+        var box = new Rect2(new Vector2(412, 756), new Vector2(262, 28));
+        DrawRect(box, new Color(0.03f, 0.11f, 0.13f, 0.84f));
+        DrawRect(box, new Color(ThemeTokens.Brass.R, ThemeTokens.Brass.G, ThemeTokens.Brass.B, 0.45f), false, 1f);
+        DrawCircle(box.Position + new Vector2(12, 14), 4.5f, Dot);
+        DrawString(font, box.Position + new Vector2(22, 18), $"{Title}  ·  {Detail}", HorizontalAlignment.Left, 232, 10, ThemeTokens.Foreground);
+    }
+
     private void DrawLiveShipments()
     {
         if (session?.World.Latest is not { } report) return;
@@ -700,9 +771,9 @@ public sealed partial class MapCanvas : Control
             var edge = batch.RouteId != null ? scenario.RouteById(batch.RouteId) : scenario.Edge(batch.From, batch.To);
             var pts = ScreenCurve(edge);
             float baseT = (report.Day + 0.5f - batch.Departed) / MathF.Max(1f, batch.Due - batch.Departed);
-            // Gentle continuous motion pulse so map always feels alive
-            float glide = isPlaying ? ((animTime * 0.25f) % 0.14f) - 0.07f : 0.025f * MathF.Sin(animTime * 2.1f + batch.Id);
-            float t = Math.Clamp(baseT + glide, 0.08f, 0.92f);
+            // Smooth sinusoidal breathing glide (eliminates sawtooth snapback!)
+            float glide = (isPlaying ? 0.055f : 0.022f) * MathF.Sin(animTime * (isPlaying ? 1.8f : 1.2f) + batch.Id * 1.3f);
+            float t = Math.Clamp(baseT + glide, 0.10f, 0.90f);
             if (edge.From != batch.From) t = 1f - t;
 
             var basePos = SamplePolyline(pts, t);

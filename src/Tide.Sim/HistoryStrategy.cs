@@ -550,28 +550,52 @@ public static class HistoryStrategyEngine
                 new() { ["全球性秩序真空"] = false, ["多国经济协定"] = dip.TradePartnersCount >= 3 })
         };
 
-        // Live 6-Axis Strategic Scores (0..100%)
+        // Live 6-Axis Strategic Scores (0..100%) — couples dynamically with GrandCampaign when active!
+        var gc = session.GrandCampaign;
         int sowPct = w.Day >= session.Scenario.Rules.SowDay
             ? 100 * w.Planted / Math.Max(1, session.Scenario.Rules.FarmDemand)
             : 100;
-        int selfRel = Math.Clamp((w.TotalFuelGap == 0 ? 50 : 15) + gov.City.Sold * 50 / 9000, 0, 100);
-        int peace = Math.Clamp((dip.Coalition.Stage <= CoalitionStage.JointProposal ? 55 : 20) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, w.Crisis - 25) / 2), 0, 100);
-        int indPow = Math.Clamp(gov.Supply.TotalJobs * 45 / 540 + gov.Supply.DeliveredOrders * 40 / 60 + (gov.City.PowerLoss == 0 ? 15 : 0), 0, 100);
-        int econHeg = Math.Clamp(dip.TradePartnersCount * 10 + (tradeReviews.Length == 0 ? 25 : 10) + (w.Trust >= 60 ? 15 : 5), 0, 100);
-        int globPow = Math.Clamp(mil.TenDayWargame.HeldCount * 22 + mil.Schedule.CompletedCount * 34 / Math.Max(1, mil.Schedule.TotalJobs), 0, 100);
-        int shared = Math.Clamp((w.Rescued ? 30 : 15) + (dip.Coalition.Stage <= CoalitionStage.InformationSharing ? 25 : 10) + (bfStance == DiplomaticStance.Pledge ? 25 : 10) + sowPct / 5, 0, 100);
+        int selfRel, peace, indPow, econHeg, globPow, shared;
+        string[] evidences;
+        if (gc is { Active: true })
+        {
+            selfRel = Math.Clamp((gc.TotalShortageDays == 0 ? 45 : Math.Max(10, 45 - gc.TotalShortageDays / 20)) + gc.HouseholdCoveragePct * 55 / 100, 0, 100);
+            peace = Math.Clamp((gc.CoalitionStageIndex <= (int)CoalitionStage.JointProposal ? 55 : Math.Max(10, 55 - gc.CoalitionStageIndex * 6)) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, gc.Crisis - 20) / 2), 0, 100);
+            indPow = Math.Clamp((gc.SubstitutionComplete ? 55 : gc.DomesticSubstitutionProgress / 2) + Math.Min(35, gc.ControlUnits / 6) + (gc.Goods >= 1000 ? 10 : 5), 0, 100);
+            econHeg = Math.Clamp(dip.TradePartnersCount * 9 + Math.Min(35, gc.Treasury / 2500) + (gc.Trust >= 60 ? 15 : 5), 0, 100);
+            globPow = Math.Clamp(gc.MilitaryReadinessPct * 60 / 100 + mil.TenDayWargame.HeldCount * 10 + (gc.Fuel >= 3000 ? 10 : 0), 0, 100);
+            shared = Math.Clamp(gc.SatisfactionPermille / 120 + (gc.CoalitionStageIndex <= (int)CoalitionStage.InformationSharing ? 20 : 5), 0, 100);
+            evidences =
+            [
+                $"大战略 {gc.Date.Year} · 断供 {gc.TotalShortageDays} 日 · 百户覆盖 {gc.HouseholdCoveragePct}%",
+                $"联署阶梯 {gc.CoalitionStageIndex} · 危机 {gc.Crisis} · {gc.WorldOrderTitle}",
+                $"国产替代 {gc.DomesticSubstitutionProgress}% · 备件 {gc.ControlUnits} · 工业品 {gc.Goods:N0}",
+                $"财政 {gc.Treasury:N0} · 合作国 {dip.TradePartnersCount}/7 · 信任 {gc.Trust}",
+                $"战备完好 {gc.MilitaryReadinessPct}% · 燃油 {gc.Fuel:N0} · 防线 {mil.TenDayWargame.HeldCount}/3",
+                $"满意度 {gc.Satisfaction:F1} · 立场 {DiplomacyEngine.StanceLabel(bfStance)}"
+            ];
+        }
+        else
+        {
+            selfRel = Math.Clamp((w.TotalFuelGap == 0 ? 50 : 15) + gov.City.Sold * 50 / 9000, 0, 100);
+            peace = Math.Clamp((dip.Coalition.Stage <= CoalitionStage.JointProposal ? 55 : 20) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, w.Crisis - 25) / 2), 0, 100);
+            indPow = Math.Clamp(gov.Supply.TotalJobs * 45 / 540 + gov.Supply.DeliveredOrders * 40 / 60 + (gov.City.PowerLoss == 0 ? 15 : 0), 0, 100);
+            econHeg = Math.Clamp(dip.TradePartnersCount * 10 + (tradeReviews.Length == 0 ? 25 : 10) + (w.Trust >= 60 ? 15 : 5), 0, 100);
+            globPow = Math.Clamp(mil.TenDayWargame.HeldCount * 22 + mil.Schedule.CompletedCount * 34 / Math.Max(1, mil.Schedule.TotalJobs), 0, 100);
+            shared = Math.Clamp((w.Rescued ? 30 : 15) + (dip.Coalition.Stage <= CoalitionStage.InformationSharing ? 25 : 10) + (bfStance == DiplomaticStance.Pledge ? 25 : 10) + sowPct / 5, 0, 100);
+            evidences =
+            [
+                w.TotalFuelGap == 0 ? $"零断供 · 百户采购 {gov.City.Sold:N0}/9,000" : $"累计缺油 {w.TotalFuelGap:N0} · 百户 {gov.City.Sold:N0}",
+                $"{dip.Coalition.StageLabel} · 欧洲{(bf.Decision == "talks" ? "走向谈判" : bf.Decision == "unilateral" ? "单边行动" : "观望")}",
+                $"运力 {gov.Supply.TotalJobs}/540 · 订单 {gov.Supply.DeliveredOrders}/60",
+                $"商谈合作 {dip.TradePartnersCount}/7 国 · 核验预警 {tradeReviews.Length} 次",
+                $"十日防线 {mil.TenDayWargame.HeldCount}/3 · 多线排班 {mil.Schedule.CompletedCount}/{mil.Schedule.TotalJobs}",
+                $"{(w.Rescued ? "已实施人道救援" : "民船接力")} · 立场 {DiplomacyEngine.StanceLabel(bfStance)}"
+            ];
+        }
 
         int[] weights = dir.EffectiveWeights;
         int[] rawScores = [selfRel, peace, indPow, econHeg, globPow, shared];
-        string[] evidences =
-        [
-            w.TotalFuelGap == 0 ? $"零断供 · 百户采购 {gov.City.Sold:N0}/9,000" : $"累计缺油 {w.TotalFuelGap:N0} · 百户 {gov.City.Sold:N0}",
-            $"{dip.Coalition.StageLabel} · 欧洲{(bf.Decision == "talks" ? "走向谈判" : bf.Decision == "unilateral" ? "单边行动" : "观望")}",
-            $"运力 {gov.Supply.TotalJobs}/540 · 订单 {gov.Supply.DeliveredOrders}/60",
-            $"商谈合作 {dip.TradePartnersCount}/7 国 · 核验预警 {tradeReviews.Length} 次",
-            $"十日防线 {mil.TenDayWargame.HeldCount}/3 · 多线排班 {mil.Schedule.CompletedCount}/{mil.Schedule.TotalJobs}",
-            $"{(w.Rescued ? "已实施人道救援" : "民船接力")} · 立场 {DiplomacyEngine.StanceLabel(bfStance)}"
-        ];
 
         var axes = new AxisStanding[6];
         for (int i = 0; i < 6; i++)

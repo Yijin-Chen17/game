@@ -49,7 +49,7 @@ public sealed partial class TooltipCard : Control
 
     public override void _Process(double delta)
     {
-        if (content == null) return;
+        if (content == null || fade >= 1f) return;
         fade = MathF.Min(1f, fade + (float)delta * 9f);
         QueueRedraw();
     }
@@ -58,7 +58,7 @@ public sealed partial class TooltipCard : Control
     {
         if (content == null) return;
 
-        float width = 304f;
+        float width = 324f;
         float yCursor = 14f;
         float titleH = 26f;
         float subH = string.IsNullOrEmpty(content.Subtitle) ? 0f : 18f;
@@ -66,8 +66,8 @@ public sealed partial class TooltipCard : Control
         float noteH = 0f;
         if (!string.IsNullOrEmpty(content.Note))
         {
-            int lines = Math.Max(1, (int)Math.Ceiling(content.Note.Length / 18.0));
-            noteH = 12f + lines * 18f;
+            int lines = Math.Max(1, (int)Math.Ceiling(content.Note.Length / 21.0));
+            noteH = 14f + lines * 18f;
         }
         float height = yCursor + titleH + subH + 10f + content.Lines.Count * lineH + noteH + 14f;
 
