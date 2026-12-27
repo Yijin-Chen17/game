@@ -139,6 +139,24 @@ public sealed record TheaterDirective(
     }
 }
 
+public sealed record CorridorFlow(
+    string CorridorId,
+    string CorridorName,
+    string FromId,
+    string ToId,
+    int Flow,
+    int Capacity,
+    bool Sea);
+
+public sealed record NetworkFlowPlan(
+    string FromId,
+    string ToId,
+    bool Reachable,
+    int TotalMaxCapacity,
+    int ActiveCorridorCount,
+    CorridorFlow[] Flows,
+    string Summary);
+
 public sealed record TheaterSnapshot(
     int Day,
     TheaterTopology Topology,
@@ -151,7 +169,8 @@ public sealed record TheaterSnapshot(
     int ChinaZonesCount,
     int NeighborZonesCount,
     int SeaZonesCount,
-    string StrategicBriefing);
+    string StrategicBriefing,
+    NetworkFlowPlan? NetworkFlow = null);
 
 /// <summary>
 /// Stage 07 (S7-A) P1 East Asia 12-land + 3-sea strategic map engine:
@@ -255,39 +274,157 @@ public static class TheaterMapEngine
         return new(fromId, toId, true, final.Days, final.Cap, transshipments, nodes.ToArray(), hops.ToArray(), summary);
     }
 
-    public static RegionalGridStatus[] EvaluateChinaGrids(TheaterTopology map, IEnumerable<string>? closedCorridors = null)
+    /// <summary>
+    /// Deterministic Edmonds-Karp multi-corridor maximum throughput solver.
+    /// Computes aggregate parallel logistics capacity across all unblocked land/sea corridors
+    /// using shortest-augmenting-path BFS with lexicographical tie-breaking.
+    /// </summary>
+    public static NetworkFlowPlan ComputeMaxThroughputFlow(
+        TheaterTopology map,
+        string fromId,
+        string toId,
+        IEnumerable<string>? blockedZones = null,
+        IEnumerable<string>? closedCorridors = null,
+        bool landOnly = false)
+    {
+        if (fromId == toId)
+            return new(fromId, toId, true, 100000, 0, [], $"起点与终点均为 {map.Zone(fromId).Name}。");
+
+        var blocked = new HashSet<string>(blockedZones ?? [], StringComparer.Ordinal);
+        var closed = new HashSet<string>(closedCorridors ?? [], StringComparer.Ordinal);
+        if (blocked.Contains(fromId) || blocked.Contains(toId))
+            return new(fromId, toId, false, 0, 0, [],
+                $"{map.Zone(fromId).Name} → {map.Zone(toId).Name}：端点位于封锁区内，多路运力为 0。");
+
+        var activeEdges = map.Corridors
+            .Where(c => !closed.Contains(c.Id) && !(landOnly && c.Sea)
+                && !blocked.Contains(c.From) && !blocked.Contains(c.To))
+            .OrderBy(c => c.Id, StringComparer.Ordinal)
+            .ToArray();
+
+        var residual = new Dictionary<(string U, string V, string Id), int>();
+        var adj = map.Zones.ToDictionary(z => z.Id, _ => new List<(string To, TheaterCorridor Edge)>(), StringComparer.Ordinal);
+        foreach (var c in activeEdges)
+        {
+            residual[(c.From, c.To, c.Id)] = c.Capacity;
+            residual[(c.To, c.From, c.Id)] = c.Capacity;
+            adj[c.From].Add((c.To, c));
+            adj[c.To].Add((c.From, c));
+        }
+
+        var netFlow = activeEdges.ToDictionary(c => c.Id, _ => 0, StringComparer.Ordinal);
+        int totalFlow = 0;
+
+        while (true)
+        {
+            var parent = new Dictionary<string, (string Prev, TheaterCorridor Edge)>(StringComparer.Ordinal);
+            var visited = new HashSet<string>(StringComparer.Ordinal) { fromId };
+            var queue = new Queue<string>();
+            queue.Enqueue(fromId);
+
+            while (queue.Count > 0 && !visited.Contains(toId))
+            {
+                string u = queue.Dequeue();
+                foreach (var (v, edge) in adj[u])
+                {
+                    if (visited.Contains(v)) continue;
+                    if (residual[(u, v, edge.Id)] <= 0) continue;
+                    visited.Add(v);
+                    parent[v] = (u, edge);
+                    queue.Enqueue(v);
+                }
+            }
+
+            if (!parent.ContainsKey(toId)) break;
+
+            int bottleneck = int.MaxValue;
+            string cur = toId;
+            while (cur != fromId)
+            {
+                var (prev, edge) = parent[cur];
+                bottleneck = Math.Min(bottleneck, residual[(prev, cur, edge.Id)]);
+                cur = prev;
+            }
+            if (bottleneck <= 0) break;
+
+            cur = toId;
+            while (cur != fromId)
+            {
+                var (prev, edge) = parent[cur];
+                int dirSign = prev == edge.From ? 1 : -1;
+                netFlow[edge.Id] += dirSign * bottleneck;
+                residual[(edge.From, edge.To, edge.Id)] = edge.Capacity - netFlow[edge.Id];
+                residual[(edge.To, edge.From, edge.Id)] = edge.Capacity + netFlow[edge.Id];
+                cur = prev;
+            }
+            totalFlow += bottleneck;
+        }
+
+        var usedFlows = activeEdges
+            .Where(c => netFlow[c.Id] != 0)
+            .Select(c =>
+            {
+                int f = netFlow[c.Id];
+                return f > 0
+                    ? new CorridorFlow(c.Id, c.Name, c.From, c.To, f, c.Capacity, c.Sea)
+                    : new CorridorFlow(c.Id, c.Name, c.To, c.From, -f, c.Capacity, c.Sea);
+            })
+            .OrderByDescending(f => f.Flow)
+            .ThenBy(f => f.CorridorId, StringComparer.Ordinal)
+            .ToArray();
+
+        if (totalFlow == 0)
+            return new(fromId, toId, false, 0, 0, [],
+                $"{map.Zone(fromId).Name} → {map.Zone(toId).Name}：多路网络已被完全切断。");
+
+        string summary = $"多廊道并行最大日运力 {totalFlow:N0} 份（动用 {usedFlows.Length} 条廊道协同分流）";
+        return new(fromId, toId, true, totalFlow, usedFlows.Length, usedFlows, summary);
+    }
+
+    public static RegionalGridStatus[] EvaluateChinaGrids(
+        TheaterTopology map,
+        IEnumerable<string>? closedCorridors = null,
+        int gridLinkBonusPct = 0)
     {
         var closed = new HashSet<string>(closedCorridors ?? [], StringComparer.Ordinal);
         var chinaZones = map.Zones.Where(z => z.Owner == "CHN").ToArray();
         var margin = chinaZones.ToDictionary(z => z.Id, z => z.GridSupply - z.GridDemand, StringComparer.Ordinal);
         var transfer = chinaZones.ToDictionary(z => z.Id, _ => 0, StringComparer.Ordinal);
 
-        // Multi-hop West-to-East / Surplus-to-Deficit grid diffusion over intact electrified links.
+        // Order-independent synchronous iterative convergence solver for West-to-East grid diffusion.
         var links = map.Corridors.Where(c => !c.Sea && c.GridLink > 0 && !closed.Contains(c.Id))
             .OrderBy(c => c.Id, StringComparer.Ordinal).ToArray();
-        var linkUsed = links.ToDictionary(c => c.Id, _ => 0, StringComparer.Ordinal);
-        for (int pass = 0; pass < 3; pass++)
+        var linkCap = links.ToDictionary(
+            c => c.Id,
+            c => c.GridLink * (100 + Math.Max(0, gridLinkBonusPct)) / 100,
+            StringComparer.Ordinal);
+        var linkFlow = links.ToDictionary(c => c.Id, _ => 0, StringComparer.Ordinal);
+
+        for (int pass = 0; pass < 12; pass++)
         {
+            var proposed = new Dictionary<string, int>(StringComparer.Ordinal);
+            bool anyChange = false;
             foreach (var c in links)
             {
                 if (!margin.ContainsKey(c.From) || !margin.ContainsKey(c.To)) continue;
-                int rem = c.GridLink - linkUsed[c.Id];
-                if (rem <= 0) continue;
                 int diff = margin[c.From] - margin[c.To];
-                if (Math.Abs(diff) < 8) continue;
-                int send = Math.Min(rem, Math.Abs(diff) / 2);
-                if (send <= 0) continue;
-                if (diff > 0)
-                {
-                    margin[c.From] -= send; margin[c.To] += send;
-                    transfer[c.From] -= send; transfer[c.To] += send;
-                }
-                else
-                {
-                    margin[c.To] -= send; margin[c.From] += send;
-                    transfer[c.To] -= send; transfer[c.From] += send;
-                }
-                linkUsed[c.Id] += send;
+                if (Math.Abs(diff) < 6) continue;
+                int rem = diff > 0 ? linkCap[c.Id] - linkFlow[c.Id] : linkCap[c.Id] + linkFlow[c.Id];
+                if (rem <= 0) continue;
+                int send = Math.Min(rem, Math.Max(1, Math.Abs(diff) / 4));
+                proposed[c.Id] = diff > 0 ? send : -send;
+                anyChange = true;
+            }
+            if (!anyChange) break;
+
+            foreach (var c in links)
+            {
+                if (!proposed.TryGetValue(c.Id, out int delta) || delta == 0) continue;
+                linkFlow[c.Id] += delta;
+                margin[c.From] -= delta;
+                margin[c.To] += delta;
+                transfer[c.From] -= delta;
+                transfer[c.To] += delta;
             }
         }
 
@@ -340,16 +477,43 @@ public static class TheaterMapEngine
         return plan.Reachable ? plan.TotalDays : -1;
     }
 
+    public static string MapWorldRegionToEastAsiaZone(string worldRegionId, MilitaryDomain domain) => worldRegionId switch
+    {
+        "CHN_EAST" => domain == MilitaryDomain.Sea ? "ES" : "EC",
+        "CHN_NORTH" => domain == MilitaryDomain.Sea ? "YS" : "NE",
+        "CHN_SOUTH" => domain == MilitaryDomain.Sea ? "SS" : "SC",
+        "CHN_WEST" => "NW",
+        "JPN_KOR" => "KOR",
+        "JPN_HOME" => domain == MilitaryDomain.Sea ? "ES" : "JP",
+        "SOV_FE" => "FE",
+        "SEA_IND" => "SEA",
+        "DEI_OIL" => "IND",
+        _ => domain == MilitaryDomain.Sea ? "ES" : "EC"
+    };
+
     public static TheaterSnapshot EvaluateSession(CampaignSession session, TheaterTopology map, TheaterDirective? overrideDir = null)
     {
         var dir = overrideDir ?? session.TheaterDirective;
         var blocked = dir.BlockedZones ?? [];
         var closed = dir.ClosedCorridors ?? [];
-        var deployments = dir.EffectiveDeployments;
+        var deployments = new Dictionary<string, string>(dir.EffectiveDeployments, StringComparer.Ordinal);
+        if (session.WorldMap?.Formations is { Length: > 0 } liveForms)
+        {
+            var overrides = dir.FormationZones;
+            foreach (var lf in liveForms)
+            {
+                if (overrides != null && overrides.ContainsKey(lf.Id)) continue;
+                deployments[lf.Id] = MapWorldRegionToEastAsiaZone(lf.RegionId, lf.Domain);
+            }
+        }
 
         var activeRoute = FindEarliestRoute(map, dir.QueryFrom, dir.QueryTo, blocked, closed);
         var baselineRoute = FindEarliestRoute(map, dir.QueryFrom, dir.QueryTo);
-        var grids = EvaluateChinaGrids(map, closed);
+        var networkFlow = ComputeMaxThroughputFlow(map, dir.QueryFrom, dir.QueryTo, blocked, closed);
+        int gridBonusPct = session.GrandCampaign is { Active: true } gc
+            ? (gc.HasProject("proj_uhv_grid") ? 30 : 0) + (gc.HasProject("proj_elec_rail") ? 15 : 0)
+            : 0;
+        var grids = EvaluateChinaGrids(map, closed, gridBonusPct);
         bool escortActive = session.World.FleetAt(session.StrategicDay)?.UnitId == "S1";
         var ports = EvaluateMajorPorts(map, deployments, activeRoute, escortActive);
 
@@ -364,20 +528,20 @@ public static class TheaterMapEngine
         {
             int delay = activeRoute.TotalDays - baselineRoute.TotalDays;
             brief = delay > 0
-                ? $"绕行生效：受封锁/断路影响，{map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 自动改道（耗时 {baselineRoute.TotalDays} → {activeRoute.TotalDays} 天，瓶颈 {activeRoute.BottleneckCapacity:N0}/日）。"
-                : $"通道畅通：当前封锁未影响 {map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 最早到达路线（{activeRoute.TotalDays} 天）。";
+                ? $"绕行生效：受封锁/断路影响，{map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 自动改道（{baselineRoute.TotalDays}→{activeRoute.TotalDays}天，单线瓶颈 {activeRoute.BottleneckCapacity:N0} · 多路总运力 {networkFlow.TotalMaxCapacity:N0}/日）。"
+                : $"通道畅通：{map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 最早 {activeRoute.TotalDays} 天可达，多路并行最大运力 {networkFlow.TotalMaxCapacity:N0}/日。";
         }
         else
         {
             var tightPort = ports.FirstOrDefault(p => p.Congested);
             brief = tightPort != null
-                ? $"港口提示：{tightPort.PortName}泊位利用率达 {tightPort.UtilizationPercent}%（军港与油轮卸货争用），建议将部分油运改经华南珠三角分流。"
-                : $"东亚十五区战区运转正常：全国 7 大区域电网经西电东送均无过载，{map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 最快 {activeRoute.TotalDays} 天可达。";
+                ? $"港口提示：{tightPort.PortName}泊位利用率达 {tightPort.UtilizationPercent}%（军港与油轮卸货争用），建议将部分油运改经华南珠三角分流（多路并行运力 {networkFlow.TotalMaxCapacity:N0}/日）。"
+                : $"东亚十五区战区运转正常：全国 7 大区域电网西电东送均衡无过载，{map.Zone(dir.QueryFrom).Name} → {map.Zone(dir.QueryTo).Name} 最快 {activeRoute.TotalDays} 天、多路并行 {networkFlow.TotalMaxCapacity:N0}/日。";
         }
 
         return new TheaterSnapshot(
-            session.World.Day, map, dir, activeRoute, baselineRoute,
-            grids, ports, deployments, chn, nbr, sea, brief);
+            session.StrategicDay, map, dir, activeRoute, baselineRoute,
+            grids, ports, deployments, chn, nbr, sea, brief, networkFlow);
     }
 
     private static bool IsBetter(int d1, int c1, int h1, string id1, int d2, int c2, int h2, string id2)

@@ -50,6 +50,7 @@ public sealed partial class MapCanvas : Control
 
     public MapLens CurrentLens => lens;
     public float ZoomLevel => targetZoom;
+    public bool AnimationsEnabled { get; set; } = true;
 
     public MapCanvas(Scenario scenario, Texture2D terrain, Font font)
     {
@@ -199,19 +200,20 @@ public sealed partial class MapCanvas : Control
     public override void _Process(double delta)
     {
         float dt = (float)delta;
-        animTime += dt * (isPlaying ? 1.8f : 0.75f);
+        if (AnimationsEnabled)
+            animTime += dt * (isPlaying ? 1.8f : 0.75f);
         float lerpAmt = 1f - MathF.Exp(-dt * 9.5f);
         bool moving = MathF.Abs(camZoom - targetZoom) > 0.0005f || camCenter.DistanceSquaredTo(targetCenter) > 0.25f;
         camZoom = Mathf.Lerp(camZoom, targetZoom, lerpAmt);
         camCenter = camCenter.Lerp(targetCenter, lerpAmt);
 
         // Throttle ambient redraws when paused and stationary (~15 FPS) to cut idle CPU usage
-        if (isPlaying || moving || draftPreview.Active || hoveredSite != null || hoveredRoute != null)
+        if (moving || (AnimationsEnabled && (isPlaying || draftPreview.Active || hoveredSite != null || hoveredRoute != null)))
         {
             redrawAccum = 0f;
             QueueRedraw();
         }
-        else
+        else if (AnimationsEnabled)
         {
             redrawAccum += dt;
             if (redrawAccum >= 0.065f)
@@ -333,7 +335,11 @@ public sealed partial class MapCanvas : Control
             if (dragging)
             {
                 Vector2 diff = mm.Position - dragStart;
-                if (diff.Length() > 5f) movedDuringDrag = true;
+                if (diff.Length() > 5f)
+                {
+                    movedDuringDrag = true;
+                    MouseDefaultCursorShape = CursorShape.Drag;
+                }
                 targetCenter = dragStartCenter - diff / camZoom;
                 ClampTargetCenter();
                 AcceptEvent();

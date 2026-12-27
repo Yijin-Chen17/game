@@ -47,6 +47,11 @@ public sealed record PowerProfile(
     int PoliticalCost,
     string FocusSummary);
 
+public sealed record DisclosureWorldDelta(
+    int TensionDelta,
+    Dictionary<string, int> OpinionDeltas,
+    Dictionary<string, int> ThreatDeltas);
+
 public sealed record DisclosurePlan(
     string Id,
     string Title,
@@ -54,7 +59,9 @@ public sealed record DisclosurePlan(
     DisclosureContent Content,
     DiplomaticStance Stance,
     string[] Audience,
-    bool IsWorld = false);
+    bool IsWorld = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    DisclosureWorldDelta? AppliedWorldDelta = null);
 
 public sealed record ExposureVector(int A, int E, int M, int F, int L)
 {
@@ -266,20 +273,27 @@ public static class DiplomacyEngine
     public static DiplomacySnapshot EvaluateSession(CampaignSession session, int? targetDay = null,
         IEnumerable<DisclosurePlan>? extraDisclosures = null)
     {
-        int evalDay = Math.Clamp(targetDay ?? session.World.Day, 0, session.Scenario.Duration);
+        bool inGrand = session.GrandCampaign is { Active: true } && session.InContinuation;
+        int rawDay = targetDay ?? (inGrand ? session.StrategicDay : session.World.Day);
+        int evalDay = inGrand
+            ? Math.Max(0, rawDay)
+            : Math.Clamp(rawDay, 0, session.Scenario.Duration);
         var plan = session.World.Plan;
         var allDisclosures = session.Disclosures
             .Concat(extraDisclosures ?? [])
             .OrderBy(d => d.Day)
             .ToArray();
 
+        int trust = inGrand ? session.GrandCampaign!.Trust : session.World.Trust;
+        int crisis = inGrand ? session.GrandCampaign!.Crisis : session.World.Crisis;
+
         var snap = EvaluateCore(
             evalDay,
             allDisclosures,
             includeCampaignSignals: true,
             plan: plan,
-            trust: session.World.Trust,
-            crisis: session.World.Crisis,
+            trust: trust,
+            crisis: crisis,
             unauthorizedForward: null);
 
         return extraDisclosures == null && session.WorldMap != null
@@ -377,8 +391,11 @@ public static class DiplomacyEngine
         DisclosurePlan? draftPlan,
         int horizonDays)
     {
-        int baseDay = session.World.Day;
-        int endDay = Math.Min(session.Scenario.Duration, Math.Max(baseDay + 1, baseDay + horizonDays));
+        bool inGrand = session.GrandCampaign is { Active: true } && session.InContinuation;
+        int baseDay = inGrand ? session.StrategicDay : session.World.Day;
+        int endDay = inGrand
+            ? Math.Max(baseDay + 1, baseDay + horizonDays)
+            : Math.Min(session.Scenario.Duration, Math.Max(baseDay + 1, baseDay + horizonDays));
         var baseline = EvaluateSession(session, endDay);
         var draft = draftPlan == null || draftPlan.Content == DisclosureContent.None
             ? baseline

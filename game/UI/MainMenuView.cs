@@ -74,6 +74,8 @@ public sealed partial class MainMenuView : Control
     private readonly Texture2D[] portraits;
 
     private bool pauseMode;
+    public bool IsPauseMode => pauseMode;
+    private bool directSettingsMode;
     private SaveEntry[] currentSaves = [];
     private string[] currentPlanNames = DefaultPlanNames;
     private int selectedPlanIndex;
@@ -130,8 +132,12 @@ public sealed partial class MainMenuView : Control
     public event Action<string>? QuickSaveNamedRequested;
     public event Action<int, bool, bool>? StartNewGameRequested;
     public event Action? StartTutorialRequested;
+    public event Action? ReplayPrologueRequested;
     public event Action<bool>? SoundToggled;
     public event Action<UserSettings>? SettingsChanged;
+    public event Action? OpenGuideRequested;
+    public event Action? OpenModsRequested;
+    public event Action? ReturnToTitleRequested;
     public event Action? QuitRequested;
 
     public MainMenuView(Font font, WorldAtlas atlas, Texture2D relief, Texture2D portArt, Texture2D[] portraits)
@@ -160,6 +166,7 @@ public sealed partial class MainMenuView : Control
         string? liveHeaderText = null)
     {
         pauseMode = inGamePauseMode;
+        directSettingsMode = false;
         currentSaves = saves ?? [];
         currentPlanNames = (planNames is { Length: > 0 }) ? planNames : DefaultPlanNames;
         selectedPlanIndex = Math.Clamp(selectedPlanIdx, 0, currentPlanNames.Length - 1);
@@ -186,6 +193,20 @@ public sealed partial class MainMenuView : Control
 
         OpenSubTab("welcome");
         Visible = true;
+    }
+
+    public void OpenSettingsPage(
+        bool inGamePauseMode,
+        SaveEntry[] saves,
+        string[] planNames,
+        int selectedPlanIdx,
+        bool soundEnabled,
+        WorldMapState? liveWorldState = null,
+        string? liveHeaderText = null)
+    {
+        Open(inGamePauseMode, saves, planNames, selectedPlanIdx, soundEnabled, liveWorldState, liveHeaderText);
+        directSettingsMode = inGamePauseMode;
+        OpenSubTab("settings");
     }
 
     /// <summary>Updates the displayed save list in-place without leaving the active sub-tab.</summary>
@@ -229,6 +250,12 @@ public sealed partial class MainMenuView : Control
 
     public void Back()
     {
+        if (directSettingsMode && activeSubTab == "settings")
+        {
+            directSettingsMode = false;
+            ResumeGameRequested?.Invoke();
+            return;
+        }
         if (activeSubTab != "welcome") OpenSubTab("welcome");
         else if (pauseMode) ResumeGameRequested?.Invoke();
     }
@@ -295,7 +322,7 @@ public sealed partial class MainMenuView : Control
         Add("saves","存档管理", () => OpenSubTab("saves"));
         Add("lore","世界背景", () => OpenSubTab("lore"));
         Add("settings","游戏设置", () => OpenSubTab("settings"));
-        if (pauseMode) Add("title","返回主菜单", () => Open(false,currentSaves,currentPlanNames,selectedPlanIndex,soundEnabled));
+        if (pauseMode) Add("title","返回主菜单", () => ReturnToTitleRequested?.Invoke());
         Add("quit","退出游戏", () => QuitRequested?.Invoke());
         UpdateNavHighlight();
     }
@@ -668,6 +695,8 @@ public sealed partial class MainMenuView : Control
 
         ThemeTokens.MakeLabel(lorePane, "《潮汐 1936》世界观与序章卷宗", 30, 18, 420, 22, 13, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(lorePane, "故事背景 · 1936 序章", 30, 42, 340, 38, 28, ThemeTokens.PaperLight, font);
+        var prologueBtn = ThemeTokens.MakeButton(lorePane, "演播 1936 序幕 →", 714, 28, 158, 36, 13, font, () => ReplayPrologueRequested?.Invoke(), primary: true);
+        prologueBtn.TooltipText = "播放 1936 年元旦三幕序章过场动画";
         ThemeTokens.MakeButton(lorePane, "返回", 884, 28, 106, 36, 13, font, () => OpenSubTab("welcome"));
 
         string[] tabTitles = ["元旦异变", "代差与断供", "神兽内阁"];
@@ -838,7 +867,7 @@ public sealed partial class MainMenuView : Control
 
         ThemeTokens.MakeLabel(settingsPane, "指挥终端配置  /  音频、推演与显示设置", 30, 20, 460, 22, 13, ThemeTokens.Gold, font);
         ThemeTokens.MakeLabel(settingsPane, "声音与系统设置", 30, 44, 320, 38, 28, ThemeTokens.PaperLight, font);
-        ThemeTokens.MakeButton(settingsPane, "返回", 884, 28, 106, 36, 13, font, () => OpenSubTab("welcome"));
+        ThemeTokens.MakeButton(settingsPane, "返回", 884, 28, 106, 36, 13, font, Back);
 
         settingsPane.AddChild(new ColorRect { Position = new Vector2(30, 92), Size = new Vector2(960, 1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
 
@@ -923,7 +952,9 @@ public sealed partial class MainMenuView : Control
             ThemeTokens.MakeLabel(item, hk.Desc, 98, 24, 336, 18, 11, ThemeTokens.Dim, font);
         }
 
-        ThemeTokens.MakeButton(settingsPane, "开始地图演练 →", 30, 734, 280, 50, 15, font, () => StartTutorialRequested?.Invoke(), primary: true);
+        ThemeTokens.MakeButton(settingsPane, "开始地图演练 →", 30, 734, 286, 50, 15, font, () => StartTutorialRequested?.Invoke(), primary: true);
+        ThemeTokens.MakeButton(settingsPane, "打开行动指南 (F1)", 334, 734, 316, 50, 15, font, () => OpenGuideRequested?.Invoke());
+        ThemeTokens.MakeButton(settingsPane, "扩展包管理 / MOD (M)", 668, 734, 322, 50, 15, font, () => OpenModsRequested?.Invoke());
     }
 
     private void RefreshSoundVisuals()

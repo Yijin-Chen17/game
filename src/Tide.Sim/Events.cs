@@ -53,7 +53,13 @@ public sealed record CabinetDeliberation(
     int RequiredVotes,
     string[] HardConflicts,
     bool CanEnact,
-    CommandEnvelope? Command);
+    CommandEnvelope? Command,
+    bool AlreadyActive = false,
+    int ExecutionDay = 0)
+{
+    /// <summary>True when the proposal passes deliberation, has no hard conflicts, and is not already the active policy.</summary>
+    public bool CanSubmit => CanEnact && !AlreadyActive;
+}
 
 public sealed record NewsClipping(
     int Day,
@@ -798,6 +804,21 @@ public static class ScenarioEvents
         new("prop_grain_first", "春耕首日优先加运 1,000 份粮", "D61前 · 检验主干双向共用载量冲突")
     ];
 
+    public static bool IsProposalActive(CampaignSession session, string proposalId)
+    {
+        var w = session.World;
+        var r = session.Scenario.Rules;
+        string currentContract = w.ActiveContract ?? w.Plan.Contract;
+        return proposalId switch
+        {
+            "prop_port" => currentContract == "port",
+            "prop_rail" => currentContract == "rail",
+            "prop_escort" => w.Plan.Escort && currentContract != "small",
+            "prop_grain_first" => (w.Plan.Reserve ?? r.FarmDemand) == r.FarmDemand && !w.Plan.ViaFactory && w.Plan.ExtraGrain == 1000,
+            _ => (w.Plan.Reserve ?? r.FarmDemand) == r.FarmDemand && !w.Plan.ViaFactory && w.Plan.ExtraGrain == 0
+        };
+    }
+
     public static CabinetDeliberation Deliberate(CampaignSession session, string proposalId)
     {
         var s = session.Scenario;
@@ -813,11 +834,13 @@ public static class ScenarioEvents
         var votes = new List<MinisterVote>();
         string title, chairSummary, split;
         CommandEnvelope? cmd;
+        int executionDay;
 
         switch (proposalId)
         {
             case "prop_port":
                 title = "签署海外油港扩建合同";
+                executionDay = r.ContractDay;
                 bool canContract = session.CanModify(CommandKind.SetContract);
                 bool enoughGoods = factory.Goods >= s.Deal("port").Price;
                 if (!canContract) hardConflicts.Add($"第 {r.ContractDay} 日签约窗口已关闭");
@@ -839,6 +862,7 @@ public static class ScenarioEvents
 
             case "prop_rail":
                 title = "批准国内铁路电气化改造";
+                executionDay = r.ContractDay;
                 bool canRailWin = session.CanModify(CommandKind.SetContract);
                 bool railGoods = factory.Goods >= s.Deal("rail").Price;
                 if (!canRailWin) hardConflicts.Add($"第 {r.ContractDay} 日签约窗口已关闭");
@@ -860,6 +884,7 @@ public static class ScenarioEvents
 
             case "prop_escort":
                 title = "派遣主力舰队护航油船";
+                executionDay = r.SailDay;
                 bool canEscWin = session.CanModify(CommandKind.SetEscort);
                 bool isSmall = (w.ActiveContract ?? w.Plan.Contract) == "small";
                 bool hasFee = freeFuel >= fee;
@@ -883,6 +908,7 @@ public static class ScenarioEvents
 
             case "prop_grain_first":
                 title = "春耕首日优先加运 1,000 份粮食";
+                executionDay = r.ReserveDay;
                 bool canGrainWin = session.CanModify(CommandKind.SetSowing);
                 if (!canGrainWin) hardConflicts.Add($"第 {r.ReserveDay} 日春耕发车已执行");
                 votes.Add(new(1, "精卫", "工业", VoteStance.Oppose,
@@ -902,6 +928,7 @@ public static class ScenarioEvents
 
             default: // prop_sowing_full
                 title = "全额锁定 2,000 份春耕直达发车";
+                executionDay = r.ReserveDay;
                 bool canSowWin = session.CanModify(CommandKind.SetSowing);
                 if (!canSowWin) hardConflicts.Add($"第 {r.ReserveDay} 日春耕预留窗口已过");
                 bool tightFuel = freeFuel <= r.FarmDemand;
@@ -925,10 +952,11 @@ public static class ScenarioEvents
 
         int supportCount = votes.Count(v => v.Stance == VoteStance.Support);
         bool canEnact = supportCount >= 3 && hardConflicts.Count == 0 && cmd != null;
+        bool alreadyActive = IsProposalActive(session, proposalId);
 
         return new CabinetDeliberation(
             proposalId, title, chairSummary, split, votes.ToArray(),
-            supportCount, 3, hardConflicts.ToArray(), canEnact, cmd);
+            supportCount, 3, hardConflicts.ToArray(), canEnact, cmd, alreadyActive, executionDay);
     }
 
     // --- Live In-World Newspaper Clippings (fact-grounded, never invents unhappened events) ---

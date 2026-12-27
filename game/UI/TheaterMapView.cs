@@ -169,7 +169,7 @@ public sealed partial class TheaterMapView : Panel
 
     private void CommitOrder()
     {
-        if (session == null || session.World.Complete) return;
+        if (session == null || (session.World.Complete && session.GrandCampaign is not { Active: true })) return;
         TheaterCommitted?.Invoke(BuildDraft());
     }
 
@@ -179,8 +179,9 @@ public sealed partial class TheaterMapView : Panel
         var draft = BuildDraft();
         var snap = TheaterMapEngine.EvaluateSession(session, topology, draft);
 
+        int maxFlow = snap.NetworkFlow?.TotalMaxCapacity ?? snap.ActiveRoute.BottleneckCapacity;
         headerMeta.Text = snap.ActiveRoute.Reachable
-            ? $"主通道 {draftFrom}→{draftTo}：{snap.ActiveRoute.TotalDays} 天（基准 {snap.UnblockedBaselineRoute.TotalDays} 天）· 瓶颈 {snap.ActiveRoute.BottleneckCapacity:N0}/日 · 封锁 {draftBlocked.Count} 海区"
+            ? $"主通道 {draftFrom}→{draftTo}：{snap.ActiveRoute.TotalDays}天 · 单线 {snap.ActiveRoute.BottleneckCapacity:N0} · 多路总运力 {maxFlow:N0}/日 · 封锁 {draftBlocked.Count} 海区"
             : $"主通道 {draftFrom}→{draftTo}：当前已被完全切断（封锁 {draftBlocked.Count} 海区）";
         headerMeta.AddThemeColorOverride("font_color",
             !snap.ActiveRoute.Reachable ? ThemeTokens.Alert : snap.ActiveRoute.TotalDays > snap.UnblockedBaselineRoute.TotalDays ? ThemeTokens.Amber : ThemeTokens.Mint);
@@ -196,7 +197,8 @@ public sealed partial class TheaterMapView : Panel
         sheetWidget.SetSnapshot(snap);
         briefingLabel.Text = snap.StrategicBriefing;
 
-        btnCommit.Disabled = session.World.Complete;
+        bool locked = session.World.Complete && session.GrandCampaign is not { Active: true };
+        btnCommit.Disabled = locked;
         statusLabel.Text = $"当前生效：{session.TheaterDirective.QueryFrom} → {session.TheaterDirective.QueryTo} · 封锁 {(session.TheaterDirective.BlockedZones?.Length ?? 0)} 海区";
     }
 }
@@ -468,10 +470,13 @@ internal sealed partial class TheaterSheetWidget(Font font) : Control
         else
         {
             int delta = r.TotalDays - snap.UnblockedBaselineRoute.TotalDays;
+            string flowTxt = snap.NetworkFlow is { Reachable: true } nf
+                ? $" · 并行 {nf.TotalMaxCapacity:N0}/日({nf.ActiveCorridorCount}廊)"
+                : "";
             DrawString(font, new Vector2(0, 38),
                 delta > 0
-                    ? $"改道耗时 {r.TotalDays} 天（较直航 +{delta} 天）· 瓶颈 {r.BottleneckCapacity:N0}/日 · 换装 {r.SeaTransshipments} 次"
-                    : $"最优耗时 {r.TotalDays} 天 · 瓶颈 {r.BottleneckCapacity:N0}/日 · 海陆换装 {r.SeaTransshipments} 次",
+                    ? $"改道 {r.TotalDays}天(+{delta}) · 单线 {r.BottleneckCapacity:N0}{flowTxt}"
+                    : $"最优 {r.TotalDays}天 · 单线 {r.BottleneckCapacity:N0}{flowTxt}",
                 HorizontalAlignment.Left, Size.X, 11, delta > 0 ? ThemeTokens.Vermilion : new Color("1f6b56"));
 
             for (int i = 0; i < Math.Min(r.Hops.Length, 5); i++)

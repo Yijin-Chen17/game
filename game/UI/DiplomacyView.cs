@@ -80,6 +80,13 @@ public sealed partial class DiplomacyView : Panel
         leftTitle.MouseFilter = MouseFilterEnum.Stop;
         leftTitle.TooltipText = "A 异常认知：确认时空异象程度\nE 工业认知：对现代工业产能的评估\nM 军力认知：对现代海空陆代差的敬畏\nF 未来认知：掌握历史档案信息程度\nL 依赖度：对我方能源/机床/贸易的依存\n国内四派：行政 / 安全 / 工商 / 舆论";
         matrixWidget = new PowerMatrixWidget(font) { Position = new(10, 36), Size = new(554, 400) };
+        matrixWidget.PowerClicked += code =>
+        {
+            draftIsWorld = false;
+            if (draftAudience.Contains(code) && draftAudience.Count > 1) draftAudience.Remove(code);
+            else draftAudience.Add(code);
+            RefreshControlsAndPreview();
+        };
         leftPanel.AddChild(matrixWidget);
 
         // Bottom-left Qingniao diplomatic briefing bar
@@ -238,7 +245,10 @@ public sealed partial class DiplomacyView : Panel
 
     public void ApplyPreset(DisclosurePolicyPreset preset)
     {
-        int targetDay = Math.Min(session?.Scenario.Duration ?? 90, Math.Max(1, (session?.World.Day ?? 0) + draftDayOffset));
+        bool inGrand = session?.GrandCampaign is { Active: true } && session.InContinuation;
+        int curDay = inGrand ? session!.StrategicDay : (session?.World.Day ?? 0);
+        int maxDay = inGrand ? curDay + 365 : (session?.Scenario.Duration ?? 90);
+        int targetDay = Math.Min(maxDay, Math.Max(1, curDay + draftDayOffset));
         var plan = DiplomacyEngine.BuildPresetPlan(preset, targetDay, "preview");
         draftContent = plan.Content;
         draftStance = plan.Stance;
@@ -250,9 +260,10 @@ public sealed partial class DiplomacyView : Panel
 
     private DisclosurePlan BuildDraftPlan(string id)
     {
-        int curDay = session?.World.Day ?? 0;
-        int duration = session?.Scenario.Duration ?? 90;
-        int execDay = Math.Clamp(curDay + draftDayOffset, Math.Max(1, curDay), duration);
+        bool inGrand = session?.GrandCampaign is { Active: true } && session.InContinuation;
+        int curDay = inGrand ? session!.StrategicDay : (session?.World.Day ?? 0);
+        int maxDay = inGrand ? curDay + 365 : (session?.Scenario.Duration ?? 90);
+        int execDay = Math.Clamp(curDay + draftDayOffset, Math.Max(1, curDay), maxDay);
         string title = $"{DiplomacyEngine.ContentLabel(draftContent)}·{DiplomacyEngine.StanceLabel(draftStance)}";
         return new DisclosurePlan(
             id,
@@ -266,15 +277,19 @@ public sealed partial class DiplomacyView : Panel
 
     private void CommitDraftPlan()
     {
-        if (session == null || session.World.Complete) return;
-        string id = $"DISC-{session.World.Day:00}-{++planSeq}";
+        if (session == null) return;
+        bool inGrand = session.GrandCampaign is { Active: true } && session.InContinuation;
+        if (session.World.Complete && !inGrand) return;
+        int curDay = inGrand ? session.StrategicDay : session.World.Day;
+        string id = $"DISC-{curDay:00}-{++planSeq}";
         ScheduleDisclosureRequested?.Invoke(BuildDraftPlan(id));
     }
 
     private void WithdrawLatestPlan()
     {
         if (session == null) return;
-        var cancelable = session.Disclosures.LastOrDefault(d => d.Day > session.World.Day);
+        int curDay = session.InContinuation ? session.StrategicDay : session.World.Day;
+        var cancelable = session.Disclosures.LastOrDefault(d => d.Day > curDay);
         if (cancelable != null)
             CancelDisclosureRequested?.Invoke(cancelable.Id);
     }
@@ -290,7 +305,7 @@ public sealed partial class DiplomacyView : Panel
         coalitionMeta.AddThemeColorOverride("font_color",
             co.Stage >= CoalitionStage.CommonNote ? ThemeTokens.Alert : co.Stage >= CoalitionStage.JointProposal ? ThemeTokens.Amber : ThemeTokens.Mint);
         ladderWidget.SetStage(co.Stage, co.EligiblePowers.Length);
-        matrixWidget.SetPowers(liveSnapshot.Powers);
+        matrixWidget.SetPowers(liveSnapshot.Powers, draftIsWorld ? null : draftAudience);
         qingniaoNote.Text = liveSnapshot.AdvisorNote;
 
         // Style selector pills
@@ -312,9 +327,11 @@ public sealed partial class DiplomacyView : Panel
             fc.Draft.Coalition.EligiblePowers.Length > fc.Baseline.Coalition.EligiblePowers.Length
                 ? ThemeTokens.Vermilion : new Color("1f6b56"));
 
-        bool canCommit = !session.World.Complete && session.World.Day < session.Scenario.Duration;
+        bool inGrand = session.GrandCampaign is { Active: true } && session.InContinuation;
+        int curDay = inGrand ? session.StrategicDay : session.World.Day;
+        bool canCommit = inGrand || (!session.World.Complete && session.World.Day < session.Scenario.Duration);
         btnCommit.Disabled = !canCommit;
-        var cancelable = session.Disclosures.LastOrDefault(d => d.Day > session.World.Day);
+        var cancelable = session.Disclosures.LastOrDefault(d => d.Day > curDay);
         btnWithdraw.Disabled = cancelable == null;
         scheduleStatus.Text = session.Disclosures.Count == 0
             ? "当前尚未排入主动公开日程；各国按自然观察与首季里程碑更新认知。"
@@ -365,17 +382,62 @@ internal sealed partial class CoalitionLadderWidget(Font font) : Control
     }
 }
 
-internal sealed partial class PowerMatrixWidget(Font font) : Control
+internal sealed partial class PowerMatrixWidget : Control
 {
+    private readonly Font font;
     private PowerState[] powers = [];
-    public void SetPowers(PowerState[] items) { powers = items; QueueRedraw(); }
+    private HashSet<string>? selectedTargets;
+    private int hoveredIdx = -1;
+
+    public event Action<string>? PowerClicked;
+
+    public PowerMatrixWidget(Font font)
+    {
+        this.font = font;
+        MouseFilter = MouseFilterEnum.Stop;
+        TooltipText = "点击任意列强行可快速切换为右侧「受众对象」并刷新隔离预测";
+        MouseExited += () => { if (hoveredIdx != -1) { hoveredIdx = -1; QueueRedraw(); } };
+    }
+
+    public void SetPowers(PowerState[] items, HashSet<string>? targets = null)
+    {
+        powers = items;
+        selectedTargets = targets != null ? new HashSet<string>(targets, StringComparer.Ordinal) : null;
+        QueueRedraw();
+    }
+
+    private int RowIndexAt(Vector2 pos)
+    {
+        if (powers.Length == 0 || pos.Y < 22f) return -1;
+        int idx = (int)((pos.Y - 22f) / 53f);
+        return idx >= 0 && idx < powers.Length ? idx : -1;
+    }
+
+    public override void _GuiInput(InputEvent ev)
+    {
+        if (ev is InputEventMouseMotion mm)
+        {
+            int idx = RowIndexAt(mm.Position);
+            MouseDefaultCursorShape = idx >= 0 ? CursorShape.PointingHand : CursorShape.Arrow;
+            if (idx != hoveredIdx) { hoveredIdx = idx; QueueRedraw(); }
+        }
+        else if (ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } mb)
+        {
+            int idx = RowIndexAt(mb.Position);
+            if (idx >= 0)
+            {
+                PowerClicked?.Invoke(powers[idx].Code);
+                AcceptEvent();
+            }
+        }
+    }
 
     public override void _Draw()
     {
         if (powers.Length == 0) return;
 
         // Column headers
-        DrawString(font, new Vector2(8, 14), "国家 / 立场", HorizontalAlignment.Left, 128, 10, ThemeTokens.Dim);
+        DrawString(font, new Vector2(8, 14), "国家 / 立场（点击切换受众）", HorizontalAlignment.Left, 134, 10, ThemeTokens.Dim);
         DrawString(font, new Vector2(142, 14), "A 异常   E 工业   M 军力   F 未来   L 依赖", HorizontalAlignment.Left, 240, 10, ThemeTokens.Dim);
         DrawString(font, new Vector2(392, 14), "风险 / 贸易 / 票", HorizontalAlignment.Left, 100, 10, ThemeTokens.Dim);
         DrawString(font, new Vector2(494, 14), "四派倾向", HorizontalAlignment.Left, 58, 10, ThemeTokens.Dim);
@@ -385,11 +447,19 @@ internal sealed partial class PowerMatrixWidget(Font font) : Control
         {
             var p = powers[i];
             float y = 22f + i * rowH;
+            bool isTarget = selectedTargets == null || selectedTargets.Contains(p.Code);
+            bool isHover = i == hoveredIdx;
             var card = new Rect2(0, y, Size.X, rowH - 5f);
-            Color bg = p.CoalitionEligible ? new Color("2e1b18") : p.ActionLabel == "商谈合作" ? new Color("123632") : new Color("112f35");
-            Color bd = p.CoalitionEligible ? ThemeTokens.Alert : p.ActionLabel == "商谈合作" ? new Color("8adab966") : new Color("d7b06b30");
+            Color bg = isHover
+                ? new Color("19444c")
+                : p.CoalitionEligible ? new Color("2e1b18") : p.ActionLabel == "商谈合作" ? new Color("123632") : new Color("112f35");
+            Color bd = isHover || (selectedTargets != null && isTarget)
+                ? ThemeTokens.GoldBright
+                : p.CoalitionEligible ? ThemeTokens.Alert : p.ActionLabel == "商谈合作" ? new Color("8adab966") : new Color("d7b06b30");
             DrawRect(card, bg);
-            DrawRect(card, bd, false, 1f);
+            DrawRect(card, bd, false, (isHover || (selectedTargets != null && isTarget)) ? 1.8f : 1f);
+            if (selectedTargets != null && isTarget)
+                DrawRect(new Rect2(0, y, 4, rowH - 5f), ThemeTokens.GoldBright);
 
             // Country name + action pill
             DrawString(font, new Vector2(10, y + 20), p.Name, HorizontalAlignment.Left, 54, 14, ThemeTokens.PaperLight);

@@ -122,6 +122,56 @@ public class M4NarrativeTests
     }
 
     [Fact]
+    public void CouncilDeliberationTracksAlreadyActiveAndPreventsRedundantEnactment()
+    {
+        var s = Load();
+        var session = new CampaignSession(s, s.Select("port-escort"));
+
+        // Default port-escort already has prop_port, prop_escort, prop_sowing_full active -> CanSubmit == false
+        var portInit = ScenarioEvents.Deliberate(session, "prop_port");
+        Assert.True(portInit.AlreadyActive);
+        Assert.False(portInit.CanSubmit);
+        Assert.Equal(30, portInit.ExecutionDay);
+
+        var escortInit = ScenarioEvents.Deliberate(session, "prop_escort");
+        Assert.True(escortInit.AlreadyActive);
+        Assert.False(escortInit.CanSubmit);
+
+        var sowInit = ScenarioEvents.Deliberate(session, "prop_sowing_full");
+        Assert.True(sowInit.AlreadyActive);
+        Assert.False(sowInit.CanSubmit);
+
+        // Disable escort so prop_rail gathers >=3 votes and becomes actionable
+        session.Submit(CommandEnvelope.Escort(session.NextRequestId(), false), session.CurrentRevision);
+        Assert.False(ScenarioEvents.Deliberate(session, "prop_escort").AlreadyActive);
+        Assert.True(ScenarioEvents.Deliberate(session, "prop_escort").CanSubmit);
+
+        var railBefore = ScenarioEvents.Deliberate(session, "prop_rail");
+        Assert.False(railBefore.AlreadyActive);
+        Assert.True(railBefore.CanSubmit);
+
+        // Enacting prop_rail locks prop_rail as AlreadyActive and re-opens prop_port before Day 30
+        var rc = session.Submit(railBefore.Command! with { RequestId = session.NextRequestId("council") }, session.CurrentRevision);
+        Assert.Equal(ReceiptStatus.Accepted, rc.Status);
+
+        var railAfter = ScenarioEvents.Deliberate(session, "prop_rail");
+        Assert.True(railAfter.AlreadyActive);
+        Assert.False(railAfter.CanSubmit);
+
+        var portSwitchable = ScenarioEvents.Deliberate(session, "prop_port");
+        Assert.False(portSwitchable.AlreadyActive);
+        Assert.True(portSwitchable.CanSubmit);
+
+        // After Day 30 execution, rail remains AlreadyActive with closed window
+        session.StepTo(35);
+        var railExecuted = ScenarioEvents.Deliberate(session, "prop_rail");
+        Assert.True(railExecuted.AlreadyActive);
+        Assert.NotEmpty(railExecuted.HardConflicts);
+        Assert.False(railExecuted.CanEnact);
+        Assert.False(railExecuted.CanSubmit);
+    }
+
+    [Fact]
     public void NewsFeedReflectsOnlyActualOccurredFacts()
     {
         var s = Load();

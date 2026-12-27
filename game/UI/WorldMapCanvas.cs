@@ -190,6 +190,16 @@ public sealed partial class WorldMapCanvas : Control
         QueueRedraw();
     }
 
+    public void TriggerBuildCompleteBurst(string regionId)
+    {
+        var reg = atlas.FindRegion(regionId);
+        if (reg == null) return;
+        var pos = new Vector2((float)reg.CenterX, (float)reg.CenterY);
+        vfxs.Add(new MapVfx("ring", pos, pos, "", ThemeTokens.Mint, 0f, 2.0f));
+        vfxs.Add(new MapVfx("text", pos, pos, "建设竣工！", ThemeTokens.Mint, 0f, 2.2f));
+        QueueRedraw();
+    }
+
     public void TriggerForeignReaction(string nationCode, WorldReactionKind kind)
     {
         var nat = atlas.FindNation(nationCode);
@@ -242,6 +252,7 @@ public sealed partial class WorldMapCanvas : Control
         {
             bool hasWars = WorldMapEngine.GetAtWarNations(state).Length > 0;
             bool hasOps = WorldMapEngine.GetActiveOperations(state).Length > 0;
+            bool hasTrades = WorldMapEngine.GetActiveTradeDeals(state).Length > 0;
             if (vfxs.Count > 0)
             {
                 for (int i = vfxs.Count - 1; i >= 0; i--)
@@ -253,7 +264,7 @@ public sealed partial class WorldMapCanvas : Control
                 }
                 needRedraw = true;
             }
-            if (hasWars || hasOps)
+            if (hasWars || hasOps || (hasTrades && AnimationsEnabled))
             {
                 animTime += dt;
                 needRedraw = true;
@@ -295,6 +306,23 @@ public sealed partial class WorldMapCanvas : Control
             {
                 if (mb.Pressed)
                 {
+                    if (mb.ButtonIndex == MouseButton.Left && mb.DoubleClick)
+                    {
+                        var hit = HitAtScreen(mb.Position);
+                        if (hit != null)
+                        {
+                            selectedRegionId = hit.Id;
+                            RegionSelected?.Invoke(hit.Id);
+                            FocusRegion(hit.Id);
+                        }
+                        else
+                        {
+                            ResetCamera();
+                        }
+                        dragging = false;
+                        AcceptEvent();
+                        return;
+                    }
                     dragging = true;
                     dragStart = mb.Position;
                     dragStartCenter = targetCenter;
@@ -305,6 +333,7 @@ public sealed partial class WorldMapCanvas : Control
                     bool wasLeftClick = dragging && !movedDuringDrag && mb.ButtonIndex == MouseButton.Left;
                     bool wasRightClick = dragging && !movedDuringDrag && mb.ButtonIndex == MouseButton.Right && !preview;
                     dragging = false;
+                    MouseDefaultCursorShape = hoveredRegionId != null ? CursorShape.PointingHand : CursorShape.Arrow;
                     if (wasLeftClick)
                     {
                         var hit = HitAtScreen(mb.Position);
@@ -335,7 +364,11 @@ public sealed partial class WorldMapCanvas : Control
             if (dragging)
             {
                 var d = mm.Position - dragStart;
-                if (d.Length() > 5f) movedDuringDrag = true;
+                if (d.Length() > 5f)
+                {
+                    movedDuringDrag = true;
+                    MouseDefaultCursorShape = CursorShape.Drag;
+                }
                 targetCenter = dragStartCenter - d / camZoom;
                 ClampCamera();
                 AcceptEvent();
@@ -364,6 +397,7 @@ public sealed partial class WorldMapCanvas : Control
         var hit = HitAtScreen(screenPos);
         if (hoveredRegionId != hit?.Id) QueueRedraw();
         hoveredRegionId = hit?.Id;
+        MouseDefaultCursorShape = hit != null ? CursorShape.PointingHand : CursorShape.Arrow;
         if (HoverTooltipChanged == null) return;
         if (hit == null || state == null)
         {
@@ -405,12 +439,39 @@ public sealed partial class WorldMapCanvas : Control
             string? rxNote = WorldMapEngine.GetNationReactionNote(state, ctrlCode);
             rows.Add(new("威胁 / 态度", $"威胁 {threatVal} · {rxNote ?? "暂无特殊表态"}", threatVal >= 45 ? ThemeTokens.Amber : ThemeTokens.Dim));
 
+            if (WorldMapEngine.FindTradeDeal(state, ctrlCode) is { } deal)
+            {
+                string dFlow = deal.DailyFuelIn > 0 ? $"油+{deal.DailyFuelIn}/日"
+                    : deal.DailyGrainIn > 0 ? $"粮+{deal.DailyGrainIn}/日" : $"财政+{deal.DailyTreasuryIn}/日";
+                rows.Add(new("双边商路", $"{WorldMapEngine.TradeDealKindLabel(deal.Kind)}（{dFlow}）", ThemeTokens.Mint));
+            }
+            int detUntil = WorldMapEngine.GetDeterredUntilDay(state, ctrlCode);
+            if (detUntil > state.CurrentDay)
+                rows.Add(new("海空威慑", $"联防受抑至第 {detUntil} 日", ThemeTokens.GoldBright));
+            int intelUntil = WorldMapEngine.GetIntelUntilDay(state, ctrlCode);
+            if (intelUntil > state.CurrentDay)
+                rows.Add(new("情报破译", $"生效至第 {intelUntil} 日（攻+15% / 敌防-10%）", ThemeTokens.Mint));
+
             int readyDay = WorldMapEngine.GetWarReadyDay(state, ctrlCode);
             int truceDay = WorldMapEngine.GetTruceUntilDay(state, ctrlCode);
             if (rel == WorldDiplomaticStatus.AtWar && state.CurrentDay < readyDay)
                 rows.Add(new("战备展开", $"还需 {readyDay - state.CurrentDay} 日（D{readyDay} 可进攻）", ThemeTokens.Amber));
             else if (state.CurrentDay < truceDay)
                 rows.Add(new("停战休战", $"剩 {truceDay - state.CurrentDay} 日（至 D{truceDay}）", ThemeTokens.Mint));
+        }
+        else
+        {
+            var dev = RegionDevelopmentEngine.GetRegionDev(state, hit.Id);
+            int fortPct = RegionDevelopmentEngine.GetRegionFortBonusPct(state, hit.Id);
+            rows.Add(new("区域开发", $"已建 Lv.{dev.TotalLevels} · 要塞守备 +{fortPct}%", dev.TotalLevels > 0 ? ThemeTokens.Mint : ThemeTokens.Dim));
+            if (hit.OwnerCode != WorldMapEngine.PlayerNationCode)
+            {
+                int comp = WorldMapEngine.GetRegionCompliance(atlas, state, hit.Id);
+                rows.Add(new("占领顺从度", comp >= 80 ? $"{comp}%（高度顺从 · 产率+25%）" : $"{comp}%（驻军或安抚提升）",
+                    comp >= 80 ? ThemeTokens.Mint : ThemeTokens.Amber));
+            }
+            if (RegionDevelopmentEngine.GetActiveBuilds(state).FirstOrDefault(b => b.RegionId == hit.Id) is { } ab)
+                rows.Add(new("正在施工", $"{RegionDevelopmentEngine.Spec(ab.Kind).Name} Lv.{ab.TargetLevel} · {ab.ProgressPct}%（剩{ab.DaysRemaining}日）", ThemeTokens.GoldBright));
         }
 
         if (WorldMapEngine.FindActiveOperationForRegion(state, hit.Id) is { } activeOp)
@@ -422,17 +483,23 @@ public sealed partial class WorldMapCanvas : Control
         var stationed = WorldMapEngine.GetFormations(state).Where(f => WorldMapEngine.IsStationed(state, f, hit.Id)).ToArray();
         if (stationed.Length > 0)
         {
-            string fList = string.Join("、", stationed.Select(f => $"{f.Id}({f.Org}%)"));
-            rows.Add(new("驻军 / 组织度", fList, ThemeTokens.Mint));
+            string fList = string.Join("、", stationed.Select(f =>
+            {
+                int rk = WorldMapEngine.VeterancyRank(f);
+                return rk > 0 ? $"{f.Id}({f.Org}%·{WorldMapEngine.VeterancyLabel(rk)})" : $"{f.Id}({f.Org}%)";
+            }));
+            rows.Add(new("驻军 / 经验", fList, ThemeTokens.Mint));
         }
 
-        rows.Add(new("战区产油 / 工业", $"石油 {hit.OilYield} · 工业 {hit.IndustryYield} · {(hit.IsCoastal ? "临海可两栖" : "内陆")}", ThemeTokens.Foreground));
+        int effOil = RegionDevelopmentEngine.GetEffectiveRegionOilYield(atlas, state, hit.Id);
+        int effInd = RegionDevelopmentEngine.GetEffectiveRegionIndustryYield(atlas, state, hit.Id);
+        rows.Add(new("战区产油 / 工业", $"石油 {effOil} · 工业 {effInd} · {(hit.IsCoastal ? "临海可两栖" : "内陆")}", ThemeTokens.Foreground));
 
         HoverTooltipChanged?.Invoke(new TooltipContent(
             $"{hit.Name} · {ctrl.Name}",
             $"1936 全球政区 · 战略价值 {hit.StrategicValue}/10",
             rows.ToArray(),
-            ctrlCode == "CHN" ? "左键选中检视本国战区；点击任意外国领土可下达外交或攻防指令。" : "点击选中后，可在右侧栏下达商贸、威慑、宣战或海空打击指令。",
+            ctrlCode == "CHN" ? "左键选中可打开「本土建设开发」与编队调防；右键快捷操作。" : "点击选中后，可在右侧栏下达商贸易货、外交斡旋、威慑通牒或作战指令。",
             IconKind.Globe), GetGlobalMousePosition());
     }
 
@@ -534,6 +601,20 @@ public sealed partial class WorldMapCanvas : Control
 
         // Background tension arcs for nations at war without an active operation targeting them
         var hub = WorldToScreen(NormToWorld(atlas.Nation("CHN").CapitalX, atlas.Nation("CHN").CapitalY));
+
+        // Active bilateral trade route arcs (golden for oil barter/concession, jade for industrial/grain)
+        if (!preview)
+        {
+            foreach (var deal in WorldMapEngine.GetActiveTradeDeals(state))
+            {
+                var partnerNat = atlas.FindNation(deal.NationCode);
+                if (partnerNat == null) continue;
+                var toPt = WorldToScreen(NormToWorld(partnerNat.CapitalX, partnerNat.CapitalY));
+                Color arcCol = deal.Kind is TradeDealKind.OilBarter or TradeDealKind.ForcedOilConcession
+                    ? new Color("eab84ea6") : new Color("66d1b098");
+                DrawTradeArc(hub, toPt, arcCol, AnimationsEnabled);
+            }
+        }
         var activeTargetNations = activeOps.Select(o => o.IsPlayerAttack ? o.DefenderCode : o.AttackerCode).ToHashSet(StringComparer.Ordinal);
         foreach (var code in WorldMapEngine.GetAtWarNations(state))
         {
@@ -621,6 +702,7 @@ public sealed partial class WorldMapCanvas : Control
 
         if (!preview) DrawOperationLabels(activeOps);
         if (!preview) DrawStationedFormations(frame);
+        if (!preview) DrawActiveBuildBadges(frame);
         if (!preview && camZoom >= 1.45f) DrawZoomResourceChips(frame);
 
         // Transient impact VFX (expanding shockwave rings & floating battle/diplomacy callouts)
@@ -686,19 +768,29 @@ public sealed partial class WorldMapCanvas : Control
         DrawRect(track, new Color("d7b06b55"), false, 1);
 
         int playerOps = WorldMapEngine.GetPlayerActiveOperations(state).Length;
+        int maxOps = WorldMapEngine.GetMaxConcurrentPlayerOps(state);
         int atWar = WorldMapEngine.GetAtWarNations(state).Length;
         int coalition = WorldMapEngine.GetCoalitionMembers(state).Length;
-        int embargo = state.NationRelations.Count(kv => kv.Key != WorldMapEngine.PlayerNationCode && kv.Value == WorldDiplomaticStatus.Embargoed);
-        int counter = WorldMapEngine.GetActiveOperations(state).Length - playerOps;
-        string metrics = $"进攻 {playerOps}/{WorldMapEngine.MaxConcurrentPlayerOps}  ·  反扑 {counter}  ·  交战 {atWar} 国  ·  联防 {coalition} 国  ·  禁运 {embargo} 国";
-        DrawString(font, new(274, 20), metrics, HorizontalAlignment.Left, 420, 12, ThemeTokens.PaperLight);
+        int dealsCnt = WorldMapEngine.GetActiveTradeDeals(state).Length;
+        int maxDeals = WorldMapEngine.GetMaxActiveTradeDeals(state);
+        int buildsCnt = RegionDevelopmentEngine.GetActiveBuilds(state).Length;
+        int maxBuilds = RegionDevelopmentEngine.GetMaxBuildSlots(state);
+        var pol = NationalPolicyEngine.GetState(state);
+        var (_, era, _) = NationalPolicyEngine.EvaluateEra(pol.EraScore);
+        string metrics = $"战线 {playerOps}/{maxOps} · 交战 {atWar} · 联防 {coalition} · 商路 {dealsCnt}/{maxDeals} · 在建 {buildsCnt}/{maxBuilds} · {era.Name}({pol.EraScore})";
+        DrawString(font, new(270, 20), metrics, HorizontalAlignment.Left, 530, 12, ThemeTokens.PaperLight);
 
         var recent = WorldMapEngine.GetRecentReactions(state);
         var latestRx = recent.LastOrDefault(r => r.IsSevere && r.Day == state.CurrentDay) ?? recent.LastOrDefault();
         if (latestRx != null)
         {
             Color rxCol = latestRx.IsSevere ? ThemeTokens.Alert : latestRx.Kind == WorldReactionKind.ApproveRestraint ? ThemeTokens.Mint : ThemeTokens.GoldBright;
-            DrawString(font, new(Size.X - 486, 20), $"最新动态：{latestRx.Title}", HorizontalAlignment.Right, 470, 12, rxCol);
+            DrawString(font, new(Size.X - 336, 20), $"动态：{latestRx.Title}", HorizontalAlignment.Right, 320, 12, rxCol);
+        }
+        else if (pol.ActiveFocus is { } af)
+        {
+            var spec = NationalPolicyEngine.FindFocus(af.Id);
+            DrawString(font, new(Size.X - 336, 20), $"国策：{spec?.Name} {af.ProgressPct}%（剩{af.DaysRemaining}日）", HorizontalAlignment.Right, 320, 12, ThemeTokens.GoldBright);
         }
     }
 
@@ -795,6 +887,42 @@ public sealed partial class WorldMapCanvas : Control
             }
             hits.Sort();
             for (int i = 1; i < hits.Count; i += 2) DrawLine(new(hits[i - 1], y), new(hits[i], y), stripeCol, 2);
+        }
+    }
+
+    private void DrawTradeArc(Vector2 from, Vector2 to, Color col, bool animated)
+    {
+        var mid = (from + to) * 0.5f + new Vector2(0, -MathF.Min(75f, from.DistanceTo(to) * 0.18f));
+        const int segs = 20;
+        for (int i = 0; i < segs; i += 2)
+        {
+            float t0 = i / (float)segs;
+            float t1 = Math.Min(1f, (i + 1.2f) / segs);
+            Vector2 p0 = (1 - t0) * (1 - t0) * from + 2 * (1 - t0) * t0 * mid + t0 * t0 * to;
+            Vector2 p1 = (1 - t1) * (1 - t1) * from + 2 * (1 - t1) * t1 * mid + t1 * t1 * to;
+            DrawLine(p0, p1, col, 1.8f, true);
+        }
+        DrawCircle(to, 3.8f, col);
+        if (animated)
+        {
+            float t = (animTime * 0.28f) % 1f;
+            float u = 1f - t;
+            var bead = u * u * from + 2 * u * t * mid + t * t * to;
+            DrawCircle(bead, 3.0f, ThemeTokens.GoldBright);
+        }
+    }
+
+    private void DrawActiveBuildBadges(Rect2 frame)
+    {
+        if (state == null) return;
+        foreach (var b in RegionDevelopmentEngine.GetActiveBuilds(state))
+        {
+            var reg = atlas.FindRegion(b.RegionId);
+            if (reg == null) continue;
+            var pt = WorldToScreen(NormToWorld(reg.CenterX, reg.CenterY)) + new Vector2(0, -24);
+            if (!frame.HasPoint(pt)) continue;
+            var spec = RegionDevelopmentEngine.Spec(b.Kind);
+            DrawPillLabel(pt, $"建·{spec.ShortTag} {b.ProgressPct}%", ThemeTokens.Mint);
         }
     }
 

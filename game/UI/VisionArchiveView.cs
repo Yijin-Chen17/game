@@ -154,7 +154,7 @@ public sealed partial class VisionArchiveView : Panel
 
     private void CommitDirective()
     {
-        if (session == null || session.World.Complete) return;
+        if (session == null || (session.World.Complete && session.GrandCampaign is not { Active: true })) return;
         StrategyCommitted?.Invoke(BuildDraft());
     }
 
@@ -194,7 +194,8 @@ public sealed partial class VisionArchiveView : Panel
             || draft.VerifyDayOverride != session.StrategyDirective.VerifyDayOverride
             || draft.TradeExtensionDays != session.StrategyDirective.TradeExtensionDays
             || !draft.EffectiveWeights.SequenceEqual(session.StrategyDirective.EffectiveWeights);
-        btnCommit.Disabled = session.World.Complete;
+        bool locked = session.World.Complete && session.GrandCampaign is not { Active: true };
+        btnCommit.Disabled = locked;
         btnCommit.Text = changed ? "确认并更新战略愿景 / 模式" : "与当前生效愿景配置一致";
         statusLabel.Text = $"原愿景：{session.StrategyDirective.OriginalVisionTitle} · 改订 {session.StrategyDirective.RevisionCount} 次";
     }

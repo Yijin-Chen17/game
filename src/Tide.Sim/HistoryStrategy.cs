@@ -518,10 +518,22 @@ public static class HistoryStrategyEngine
         var (_, supHist) = IndustrySocietyEngine.SimulateSupplyChain(gov.ActiveSupplyPlan);
         var tradeReviews = EvaluateTradeVerification(supHist, extensionDays: dir.TradeExtensionDays);
 
-        // Live Future Historical Archives (6 signature 1936-1945 dossiers)
+        // Live Future Historical Archives (6 signature 1936-1945 dossiers) — coupled with WorldMap & Theater!
+        var wm = session.WorldMap;
+        var gc = session.GrandCampaign;
+        int worldPartners = WorldMapEngine.CountTradePartners(wm, dip);
+        int worldWars = wm != null ? WorldMapEngine.GetAtWarNations(wm).Length : 0;
+        int capturedForeign = wm != null
+            ? WorldAtlas.Default.Regions.Count(r => r.OwnerCode != WorldMapEngine.PlayerNationCode
+                && wm.RegionControllers.GetValueOrDefault(r.Id) == WorldMapEngine.PlayerNationCode)
+            : 0;
+        bool jpnHomeLost = wm != null && wm.RegionControllers.GetValueOrDefault("JPN_HOME") != "JPN";
+        bool deiCaptured = wm != null && wm.RegionControllers.GetValueOrDefault("DEI_OIL") == WorldMapEngine.PlayerNationCode;
+        bool seaBlockaded = (session.TheaterDirective.BlockedZones?.Length ?? 0) > 0;
+
         bool japanWary = dip.Powers.Single(p => p.Code == "JPN").Risk >= 55;
         bool eurUnilateral = bf.Decision == "unilateral";
-        bool anyFutureLeaked = dip.ConfirmedFutureCount > 0;
+        bool anyFutureLeaked = dip.ConfirmedFutureCount > 0 || (gc?.HasDecisionChoice("reveal_archive") ?? false);
         var archives = new ArchiveAssessment[]
         {
             AssessArchive(
@@ -542,16 +554,23 @@ public static class HistoryStrategyEngine
                 new() { ["欧陆多边互保"] = true, ["德苏边界格局"] = null, ["德国单边升级"] = eurUnilateral, ["苏联西顾空间"] = true }),
             AssessArchive(
                 new("pacific_1941", "太平洋海运与油料封锁", "1941-12", ["日本南进能源需求"], ["美日东亚对抗"], new() { ["日本高警戒"] = 50, ["海运封锁风险"] = 50 },
-                    "现代中国的油气需求与远洋护航已改变日本与英美对太平洋航线的算计。"),
-                new() { ["日本南进能源需求"] = true, ["美日东亚对抗"] = japanWary ? true : null, ["日本高警戒"] = japanWary, ["海运封锁风险"] = dip.Coalition.Stage >= CoalitionStage.TradeRestrictions }),
+                    jpnHomeLost || deiCaptured
+                        ? "西太平洋海权格局已被彻底改写，原历史南进油料争夺前提不复存在。"
+                        : "现代中国的油气需求与远洋护航已改变日本与英美对太平洋航线的算计。"),
+                new()
+                {
+                    ["日本南进能源需求"] = !(jpnHomeLost || deiCaptured),
+                    ["美日东亚对抗"] = japanWary && !jpnHomeLost ? true : null,
+                    ["日本高警戒"] = japanWary && !jpnHomeLost,
+                    ["海运封锁风险"] = seaBlockaded || dip.Coalition.Stage >= CoalitionStage.TradeRestrictions
+                }),
             AssessArchive(
                 new("postwar_order", "战后国际组织重建", "1945-10", ["全球性秩序真空"], ["多国经济协定"], new() { ["中国工业主导"] = 50, ["多边互惠合作"] = 50 },
                     "可能提前演化出以现代中国工业与标准为核心的多极国际合作架构。"),
-                new() { ["全球性秩序真空"] = false, ["多国经济协定"] = dip.TradePartnersCount >= 3 })
+                new() { ["全球性秩序真空"] = false, ["多国经济协定"] = worldPartners >= 3 })
         };
 
-        // Live 6-Axis Strategic Scores (0..100%) — couples dynamically with GrandCampaign when active!
-        var gc = session.GrandCampaign;
+        // Live 6-Axis Strategic Scores (0..100%) — couples dynamically with GrandCampaign & WorldMap!
         int sowPct = w.Day >= session.Scenario.Rules.SowDay
             ? 100 * w.Planted / Math.Max(1, session.Scenario.Rules.FarmDemand)
             : 100;
@@ -560,35 +579,35 @@ public static class HistoryStrategyEngine
         if (gc is { Active: true })
         {
             selfRel = Math.Clamp((gc.TotalShortageDays == 0 ? 45 : Math.Max(10, 45 - gc.TotalShortageDays / 20)) + gc.HouseholdCoveragePct * 55 / 100, 0, 100);
-            peace = Math.Clamp((gc.CoalitionStageIndex <= (int)CoalitionStage.JointProposal ? 55 : Math.Max(10, 55 - gc.CoalitionStageIndex * 6)) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, gc.Crisis - 20) / 2), 0, 100);
+            peace = Math.Clamp((gc.CoalitionStageIndex <= (int)CoalitionStage.JointProposal ? 55 : Math.Max(10, 55 - gc.CoalitionStageIndex * 6)) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, gc.Crisis - 20) / 2) - worldWars * 12, 0, 100);
             indPow = Math.Clamp((gc.SubstitutionComplete ? 55 : gc.DomesticSubstitutionProgress / 2) + Math.Min(35, gc.ControlUnits / 6) + (gc.Goods >= 1000 ? 10 : 5), 0, 100);
-            econHeg = Math.Clamp(dip.TradePartnersCount * 9 + Math.Min(35, gc.Treasury / 2500) + (gc.Trust >= 60 ? 15 : 5), 0, 100);
-            globPow = Math.Clamp(gc.MilitaryReadinessPct * 60 / 100 + mil.TenDayWargame.HeldCount * 10 + (gc.Fuel >= 3000 ? 10 : 0), 0, 100);
-            shared = Math.Clamp(gc.SatisfactionPermille / 120 + (gc.CoalitionStageIndex <= (int)CoalitionStage.InformationSharing ? 20 : 5), 0, 100);
+            econHeg = Math.Clamp(worldPartners * 9 + Math.Min(35, gc.Treasury / 2500) + (gc.Trust >= 60 ? 15 : 5), 0, 100);
+            globPow = Math.Clamp(gc.MilitaryReadinessPct * 55 / 100 + mil.TenDayWargame.HeldCount * 10 + (gc.Fuel >= 3000 ? 10 : 0) + Math.Min(15, capturedForeign * 4), 0, 100);
+            shared = Math.Clamp(gc.SatisfactionPermille / 120 + (gc.CoalitionStageIndex <= (int)CoalitionStage.InformationSharing ? 20 : 5) - worldWars * 8, 0, 100);
             evidences =
             [
                 $"大战略 {gc.Date.Year} · 断供 {gc.TotalShortageDays} 日 · 百户覆盖 {gc.HouseholdCoveragePct}%",
-                $"联署阶梯 {gc.CoalitionStageIndex} · 危机 {gc.Crisis} · {gc.WorldOrderTitle}",
+                $"联署阶梯 {gc.CoalitionStageIndex} · 交战 {worldWars} 国 · {gc.WorldOrderTitle}",
                 $"国产替代 {gc.DomesticSubstitutionProgress}% · 备件 {gc.ControlUnits} · 工业品 {gc.Goods:N0}",
-                $"财政 {gc.Treasury:N0} · 合作国 {dip.TradePartnersCount}/7 · 信任 {gc.Trust}",
-                $"战备完好 {gc.MilitaryReadinessPct}% · 燃油 {gc.Fuel:N0} · 防线 {mil.TenDayWargame.HeldCount}/3",
+                $"财政 {gc.Treasury:N0} · 合作国 {worldPartners} · 信任 {gc.Trust}",
+                $"战备 {gc.MilitaryReadinessPct}% · 实控外区 {capturedForeign} · 防线 {mil.TenDayWargame.HeldCount}/3",
                 $"满意度 {gc.Satisfaction:F1} · 立场 {DiplomacyEngine.StanceLabel(bfStance)}"
             ];
         }
         else
         {
             selfRel = Math.Clamp((w.TotalFuelGap == 0 ? 50 : 15) + gov.City.Sold * 50 / 9000, 0, 100);
-            peace = Math.Clamp((dip.Coalition.Stage <= CoalitionStage.JointProposal ? 55 : 20) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, w.Crisis - 25) / 2), 0, 100);
+            peace = Math.Clamp((dip.Coalition.Stage <= CoalitionStage.JointProposal ? 55 : 20) + (bf.Decision != "unilateral" ? 25 : 0) + Math.Max(0, 20 - Math.Max(0, w.Crisis - 25) / 2) - worldWars * 12, 0, 100);
             indPow = Math.Clamp(gov.Supply.TotalJobs * 45 / 540 + gov.Supply.DeliveredOrders * 40 / 60 + (gov.City.PowerLoss == 0 ? 15 : 0), 0, 100);
-            econHeg = Math.Clamp(dip.TradePartnersCount * 10 + (tradeReviews.Length == 0 ? 25 : 10) + (w.Trust >= 60 ? 15 : 5), 0, 100);
-            globPow = Math.Clamp(mil.TenDayWargame.HeldCount * 22 + mil.Schedule.CompletedCount * 34 / Math.Max(1, mil.Schedule.TotalJobs), 0, 100);
-            shared = Math.Clamp((w.Rescued ? 30 : 15) + (dip.Coalition.Stage <= CoalitionStage.InformationSharing ? 25 : 10) + (bfStance == DiplomaticStance.Pledge ? 25 : 10) + sowPct / 5, 0, 100);
+            econHeg = Math.Clamp(worldPartners * 10 + (tradeReviews.Length == 0 ? 25 : 10) + (w.Trust >= 60 ? 15 : 5), 0, 100);
+            globPow = Math.Clamp(mil.TenDayWargame.HeldCount * 22 + mil.Schedule.CompletedCount * 30 / Math.Max(1, mil.Schedule.TotalJobs) + Math.Min(12, capturedForeign * 4), 0, 100);
+            shared = Math.Clamp((w.Rescued ? 30 : 15) + (dip.Coalition.Stage <= CoalitionStage.InformationSharing ? 25 : 10) + (bfStance == DiplomaticStance.Pledge ? 25 : 10) + sowPct / 5 - worldWars * 8, 0, 100);
             evidences =
             [
                 w.TotalFuelGap == 0 ? $"零断供 · 百户采购 {gov.City.Sold:N0}/9,000" : $"累计缺油 {w.TotalFuelGap:N0} · 百户 {gov.City.Sold:N0}",
                 $"{dip.Coalition.StageLabel} · 欧洲{(bf.Decision == "talks" ? "走向谈判" : bf.Decision == "unilateral" ? "单边行动" : "观望")}",
                 $"运力 {gov.Supply.TotalJobs}/540 · 订单 {gov.Supply.DeliveredOrders}/60",
-                $"商谈合作 {dip.TradePartnersCount}/7 国 · 核验预警 {tradeReviews.Length} 次",
+                $"商谈合作 {worldPartners} 国 · 核验预警 {tradeReviews.Length} 次",
                 $"十日防线 {mil.TenDayWargame.HeldCount}/3 · 多线排班 {mil.Schedule.CompletedCount}/{mil.Schedule.TotalJobs}",
                 $"{(w.Rescued ? "已实施人道救援" : "民船接力")} · 立场 {DiplomacyEngine.StanceLabel(bfStance)}"
             ];

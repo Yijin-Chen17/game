@@ -70,7 +70,7 @@ public sealed partial class FormationDeploymentView : ColorRect
             child.QueueFree();
         }
         table.CustomMinimumSize = new(790, 346);
-        costs.Text = $"调防消耗 {WorldMapEngine.RedeployOrgCost} 组织度。抵达后立即参与防守，{WorldMapEngine.RedeployDays} 日内不能再次调动或出击。";
+        costs.Text = $"调防消耗 {WorldMapEngine.EffectiveRedeployOrgCost(state)} 组织度。抵达后立即参与防守，{WorldMapEngine.RedeployDays} 日内不能再次调动或出击。";
         Visible = true;
     }
 
@@ -100,7 +100,9 @@ public sealed partial class FormationDeploymentView : ColorRect
             };
             var ink = row.Disabled ? ThemeTokens.Dim : ThemeTokens.PaperLight;
             ThemeTokens.MakeLabel(row, domain, 14, 0, 70, 44, 14, tint, font);
-            ThemeTokens.MakeLabel(row, $"{f.Id}   {f.Name}", 95, 0, 206, 44, 15, ink, font);
+            int rank = WorldMapEngine.VeterancyRank(f);
+            string rankTag = rank > 0 ? $" {WorldMapEngine.VeterancyLabel(rank)}" : "";
+            ThemeTokens.MakeLabel(row, $"{f.Id}   {f.Name}{rankTag}", 95, 0, 206, 44, 14, ink, font);
             ThemeTokens.MakeLabel(row, atlas.Region(f.RegionId).Name, 305, 0, 184, 44, 14, ink, font);
             int readiness = WorldMapEngine.Readiness(f);
             ThemeTokens.MakeLabel(row, $"{readiness}%", 497, 0, 56, 44, 14, ink, font);
@@ -163,7 +165,8 @@ public sealed partial class FormationDeploymentView : ColorRect
         row.AddThemeStyleboxOverride("hover", highlight);
         string Change(string id) => $"{WorldMapEngine.GarrisonPower(atlas, snapshot, id)} → {WorldMapEngine.GarrisonPower(atlas, preview.State, id)}";
         comparison.Text = $"驻防兵力     {atlas.Region(unit.RegionId).Name}   {Change(unit.RegionId)}       /       {target.Name}   {Change(target.Id)}";
-        costs.Text = $"组织度 {unit.Org} → {unit.Org - WorldMapEngine.RedeployOrgCost}    ·    立即参与防守，第 {snapshot.CurrentDay + WorldMapEngine.RedeployDays} 日起可再次调动。";
+        int orgCost = WorldMapEngine.EffectiveRedeployOrgCost(snapshot);
+        costs.Text = $"组织度 {unit.Org} → {unit.Org - orgCost}    ·    立即参与防守，第 {snapshot.CurrentDay + WorldMapEngine.RedeployDays} 日起可再次调动。";
         confirm.Text = $"确认调动 {unit.Id}";
         confirm.Disabled = false;
     }
@@ -176,4 +179,25 @@ public sealed partial class FormationDeploymentView : ColorRect
     }
 
     public void Close() => Visible = false;
+
+    public override void _GuiInput(InputEvent ev)
+    {
+        if (Visible && ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } mb
+            && !sheet.GetRect().HasPoint(mb.Position))
+        {
+            Close();
+            AcceptEvent();
+        }
+    }
+
+    public override void _Input(InputEvent ev)
+    {
+        if (!Visible) return;
+        if (ev is InputEventKey { Pressed: true, Echo: false } key
+            && key.Keycode is Key.Enter or Key.KpEnter && !confirm.Disabled)
+        {
+            Commit();
+            GetViewport().SetInputAsHandled();
+        }
+    }
 }

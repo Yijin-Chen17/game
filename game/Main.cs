@@ -52,9 +52,13 @@ public partial class Main : Control
     private Button visionPillBtn = null!;
     private Button theaterPillBtn = null!;
     private Button grandQuickBtn = null!;
-    private Button guideQuickBtn = null!;
     private Button menuQuickBtn = null!;
+    private PauseSystemModal pauseSystemModal = null!;
+    private ConfirmDialog confirmDialog = null!;
     private FormationDeploymentView deploymentView = null!;
+    private RegionBuildModal regionBuildModal = null!;
+    private NationalPolicyModal policyModal = null!;
+    private Button policyPillBtn = null!;
     private WorldOrders worldActionPanel = null!;
     private Button objective = null!;
     private bool tutorialFromMenu;
@@ -74,7 +78,6 @@ public partial class Main : Control
     private ColorRect bureauBackdrop = null!;
     private PrologueView prologueView = null!;
     private GrandEpilogueModal grandEpilogueModal = null!;
-    private Button muteBtn = null!;
     private int lastDeltaDay = -1, lastFuelSnap, lastGrainSnap, lastGoodsSnap;
     private decimal lastSatSnap;
     private double lastStepMs;
@@ -98,7 +101,7 @@ public partial class Main : Control
     private readonly List<Label> kpiDeltas = [];
     private Control fuelMiniBar = null!;
     private Label dateLabel = null!, phaseBadge = null!;
-    private Button playBtn = null!, stepBtn = null!;
+    private Button playBtn = null!, stepBtn = null!, dateBtn = null!;
     private readonly List<Button> speedBtns = [];
     private IconGlyph playGlyph = null!;
 
@@ -148,8 +151,10 @@ public partial class Main : Control
     // Archive & Branch drawer
     private Control archivePanel = null!;
     private Label archBranch = null!, archFeedback = null!;
+    private LineEdit archiveSaveNameInput = null!;
+    private VBoxContainer archiveSavesBox = null!;
+    private string? pendingArchiveDeletePath;
     private Button btnForkPrev = null!;
-    private readonly List<(Panel Row, Label Info, Button LoadBtn)> saveSlotRows = [];
     private readonly List<Button> checkpointBtns = [];
     private Control checkpointContainer = null!;
     private SaveEntry[] listedSaves = [];
@@ -299,13 +304,8 @@ public partial class Main : Control
         audioManager?.ApplySettings(next);
         if (actionFeedback != null) actionFeedback.SoundEnabled = false; // routed to AudioManager multi-track engine
         if (worldMapCanvas != null) worldMapCanvas.AnimationsEnabled = next.MapAnimations;
+        if (mapCanvas != null) mapCanvas.AnimationsEnabled = next.MapAnimations;
         mainMenuView?.SyncSettings(next);
-        if (muteBtn != null)
-        {
-            muteBtn.Text = next.SoundEnabled ? "♪" : "×";
-            ThemeTokens.StyleButton(muteBtn, active: next.SoundEnabled);
-            muteBtn.TooltipText = next.SoundEnabled ? "音效已开启（点击静音）" : "已静音（点击开启音效）";
-        }
         if (!DisplayServer.GetName().Equals("headless", StringComparison.OrdinalIgnoreCase))
         {
             DisplayServer.WindowSetMode(next.Fullscreen
@@ -386,7 +386,7 @@ public partial class Main : Control
         newsInboxView = new NewsInboxView(font);
         newsInboxView.OpenEventRequested += ev => { SetDrawer(DrawerMode.None); eventModal.Open(ev); Refresh(); };
         newsInboxView.OpenEpilogueRequested += () => { SetDrawer(DrawerMode.None); epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session); };
-        newsInboxView.ForkCheckpointRequested += (cpDay, lbl) => { SetDrawer(DrawerMode.None); ForkFromCheckpoint(cpDay, lbl); };
+        newsInboxView.ForkCheckpointRequested += (cpDay, lbl) => ConfirmForkCheckpoint(cpDay, lbl, () => SetDrawer(DrawerMode.None));
         newsInboxView.CloseRequested += () => SetDrawer(DrawerMode.None);
         AddChild(newsInboxView);
 
@@ -455,9 +455,6 @@ public partial class Main : Control
         // Layer 2c: Popovers, Guide & Search (ZIndex 45–50)
         BuildDateJumpPopover();
         BuildContextMenu();
-        deploymentView = new FormationDeploymentView(font, worldAtlas);
-        deploymentView.Confirmed += OnFormationRedeploy;
-        AddChild(deploymentView);
 
         playtestGuideView = new PlaytestGuideView(font, cabinetPortraits);
         playtestGuideView.NavigateRequested += NavigateFromGuide;
@@ -467,7 +464,7 @@ public partial class Main : Control
         searchOverlay = new SearchOverlay(font);
         AddChild(searchOverlay);
 
-        // Layer 3: Modals (ZIndex 55–60)
+        // Layer 3: Modals (ZIndex 55–67)
         eventModal = new EventModal(font, portArt, train, cabinetPortraits);
         eventModal.OptionConfirmed += OnEventOptionConfirmed;
         eventModal.Deferred += ev => SetFeedback($"已暂缓回复《{ev.Title}》，随时可点左侧「来电」继续处理。", false);
@@ -475,10 +472,10 @@ public partial class Main : Control
         AddChild(eventModal);
 
         epilogueView = new EpilogueView(font, cabinetPortraits);
-        epilogueView.RetryBranchRequested += (cpDay, lbl) => ForkFromCheckpoint(cpDay, lbl);
+        epilogueView.RetryBranchRequested += (cpDay, lbl) => ConfirmForkCheckpoint(cpDay, lbl);
         epilogueView.ContinueGrandCampaignRequested += OpenGrandCampaign;
         epilogueView.SaveEpilogueRequested += QuickSave;
-        epilogueView.RestartRequested += () => { Restart(planIndex); MaybeOpenPendingEvent(); };
+        epilogueView.RestartRequested += () => ConfirmRestartCampaign(openFirstEventAfter: true);
         AddChild(epilogueView);
 
         grandEpilogueModal = new GrandEpilogueModal(font, cabinetPortraits);
@@ -498,6 +495,27 @@ public partial class Main : Control
         worldWarReportModal.Closed += ShowNextWorldReport;
         AddChild(worldWarReportModal);
 
+        policyModal = new NationalPolicyModal(font);
+        policyModal.LawRequested += OnNationalLawRequested;
+        policyModal.CardRequested += OnPolicyCardRequested;
+        policyModal.FocusRequested += OnNationalFocusRequested;
+        AddChild(policyModal);
+
+        regionBuildModal = new RegionBuildModal(font, worldAtlas);
+        regionBuildModal.BuildRequested += OnRegionBuildStart;
+        regionBuildModal.CancelBuildRequested += OnRegionBuildCancel;
+        regionBuildModal.RegionSwitched += regionId =>
+        {
+            selectedWorldRegion = regionId;
+            worldMapCanvas.FocusRegion(regionId);
+            Refresh();
+        };
+        AddChild(regionBuildModal);
+
+        deploymentView = new FormationDeploymentView(font, worldAtlas);
+        deploymentView.Confirmed += OnFormationRedeploy;
+        AddChild(deploymentView);
+
         // Layer 4: Non-blocking Tooltip & KPI/Vignette Feedback Layers (MouseFilter = Ignore)
         tooltip = new TooltipCard(font);
         AddChild(tooltip);
@@ -505,7 +523,30 @@ public partial class Main : Control
         feedbackOverlay = new FeedbackOverlay(font);
         AddChild(feedbackOverlay);
 
-        // Layer 5: Full-screen Menus, Tutorial & Opening Prologue (ordered to match ZIndex 75 -> 80 -> 90)
+        // Layer 5: In-Game Pause System Modal, Full-screen Menus, Tutorial, ConfirmDialog & Opening Prologue
+        // Ordered strictly to match ZIndex: 72 -> 75 -> 80 -> 88 -> 90
+        pauseSystemModal = new PauseSystemModal(font);
+        pauseSystemModal.ResumeRequested += () => { Refresh(); };
+        pauseSystemModal.QuickSaveRequested += () =>
+        {
+            QuickSave();
+            pauseSystemModal.Open(BuildCampaignStatusLine(), userSettings);
+        };
+        pauseSystemModal.SettingsRequested += OpenInGameSettingsPage;
+        pauseSystemModal.ArchiveRequested += () => SetDrawer(DrawerMode.Archive);
+        pauseSystemModal.GuideRequested += () => { playtestGuideView.Visible = true; playtestGuideView.Bind(session); Refresh(); };
+        pauseSystemModal.ModsRequested += () => SetDrawer(DrawerMode.Mods);
+        pauseSystemModal.TutorialRequested += () =>
+        {
+            tutorialFromMenu = false;
+            tutorialOverlay.Start(scenario, "返回战局");
+            Refresh();
+        };
+        pauseSystemModal.RestartRequested += () => ConfirmRestartCampaign(openFirstEventAfter: false);
+        pauseSystemModal.ReturnToTitleRequested += ConfirmReturnToTitle;
+        pauseSystemModal.QuitRequested += () => ConfirmQuitGame(inGame: true);
+        AddChild(pauseSystemModal);
+
         mainMenuView = new MainMenuView(font, worldAtlas, relief, portArt, cabinetPortraits);
         mainMenuView.ResumeGameRequested += () =>
         {
@@ -513,7 +554,7 @@ public partial class Main : Control
             actionFeedback.Push("已返回当前战局。", FeedbackTone.Info, playSound: false);
             Refresh();
         };
-        mainMenuView.LoadSaveRequested += LoadSaveByPath;
+        mainMenuView.LoadSaveRequested += path => ConfirmLoadSave(path, fromTitleMenu: mainMenuView.Visible && !mainMenuView.IsPauseMode);
         mainMenuView.DeleteSaveRequested += DeleteSaveByPath;
         mainMenuView.QuickSaveNamedRequested += QuickSaveNamed;
         mainMenuView.StartNewGameRequested += StartNewGameFromMenu;
@@ -522,6 +563,12 @@ public partial class Main : Control
             mainMenuView.Visible = false;
             tutorialFromMenu = true;
             tutorialOverlay.Start(scenario, "返回菜单");
+        };
+        mainMenuView.ReplayPrologueRequested += () =>
+        {
+            mainMenuView.Visible = false;
+            prologueView.Open(instantReveal: false);
+            Refresh();
         };
         mainMenuView.SoundToggled += enabled =>
         {
@@ -533,7 +580,20 @@ public partial class Main : Control
             ApplyUserSettings(next);
             audioManager?.Play(SfxKind.Click);
         };
-        mainMenuView.QuitRequested += () => GetTree().Quit();
+        mainMenuView.OpenGuideRequested += () =>
+        {
+            mainMenuView.Visible = false;
+            playtestGuideView.Visible = true;
+            playtestGuideView.Bind(session);
+            Refresh();
+        };
+        mainMenuView.OpenModsRequested += () =>
+        {
+            mainMenuView.Visible = false;
+            SetDrawer(DrawerMode.Mods);
+        };
+        mainMenuView.ReturnToTitleRequested += ConfirmReturnToTitle;
+        mainMenuView.QuitRequested += () => ConfirmQuitGame(inGame: !mainMenuView.Visible || mainMenuView.IsPauseMode);
         AddChild(mainMenuView);
 
         tutorialOverlay = new TutorialOverlay(font, worldAtlas, relief);
@@ -544,6 +604,9 @@ public partial class Main : Control
             Refresh();
         };
         AddChild(tutorialOverlay);
+
+        confirmDialog = new ConfirmDialog(font);
+        AddChild(confirmDialog);
 
         prologueView = new PrologueView(font, portArt, train, terrain, cabinetPortraits);
         prologueView.Finished += () =>
@@ -632,11 +695,12 @@ public partial class Main : Control
         clockBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("102c31f0"), ThemeTokens.BrassLine, 6, 1));
         bar.AddChild(clockBox);
 
-        var dateBtn = new Button
+        dateBtn = new Button
         {
             Position = new(6, 4),
             Size = new(186, 37),
             Flat = true,
+            TooltipText = "点击展开快捷日期跳转（跳转后自动暂停）",
             MouseDefaultCursorShape = CursorShape.PointingHand
         };
         dateBtn.Pressed += () =>
@@ -654,25 +718,20 @@ public partial class Main : Control
         phaseBadge = ThemeTokens.MakeLabel(phasePill, "晨", 0, 0, 34, 21, 12, ThemeTokens.GoldBright, font, HorizontalAlignment.Center);
 
         playBtn = ThemeTokens.MakeButton(clockBox, "   运行", 198, 6, 86, 33, 14, font, Toggle, primary: true);
+        playBtn.TooltipText = "运行 / 暂停模拟计时 (空格)";
         playGlyph = new IconGlyph(IconKind.Play, ThemeTokens.Ink, 15) { Position = new(11, 9) };
         playBtn.AddChild(playGlyph);
 
         stepBtn = ThemeTokens.MakeButton(clockBox, "+1日", 292, 6, 54, 33, 13, font, SingleStep);
+        stepBtn.TooltipText = "单步推进 1 游戏日并停在当晚 (.)";
 
         for (int i = 0; i < seconds.Length; i++)
         {
             int s = i;
             var sb = ThemeTokens.MakeButton(clockBox, (s + 1).ToString(), 354 + s * 27, 8, 24, 29, 12, font, () => SetSpeed(s));
+            sb.TooltipText = $"流速 {s + 1} 档：每游戏日 {seconds[s]} 秒（快捷键 {s + 1}）";
             speedBtns.Add(sb);
         }
-
-        // Mute / audio feedback pill tucked cleanly between KPI pills (ends x=1030) and clockBox (x=1086)
-        muteBtn = ThemeTokens.MakeButton(bar, "♪", 1042, 14, 34, 33, 14, font, () =>
-        {
-            ApplyUserSettings(userSettings with { SoundEnabled = !userSettings.SoundEnabled });
-        });
-        muteBtn.TooltipText = userSettings.SoundEnabled ? "音效已开启（点击静音）" : "已静音（点击开启音效）";
-        ThemeTokens.StyleButton(muteBtn, active: userSettings.SoundEnabled);
     }
 
     private void BuildMilestoneStrip()
@@ -739,8 +798,11 @@ public partial class Main : Control
         worldMapPillBtn.TooltipText = "切换 1936 全球世界政区图（查看全球国界、各国军力、宣战与攻占）与长三角调度图 (Tab)";
         theaterPillBtn = ThemeTokens.MakeButton(milestoneStrip, "东亚15区 (T)", 220, 72, 98, 30, 12, font,
             () => SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater));
-        visionPillBtn = ThemeTokens.MakeButton(milestoneStrip, "未来档案馆 · 国家愿景 (H)", 1012, 72, 218, 30, 12, font,
+        policyPillBtn = ThemeTokens.MakeButton(milestoneStrip, "国策法案 (P)", 1012, 72, 116, 30, 12, font, OpenNationalPolicy);
+        policyPillBtn.TooltipText = "打开国家方针、动员法令、三系政策卡槽、战略国策树与时代进程 (P)";
+        visionPillBtn = ThemeTokens.MakeButton(milestoneStrip, "愿景 (H)", 1134, 72, 96, 30, 12, font,
             () => SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision));
+        visionPillBtn.TooltipText = "打开未来档案馆与国家战略愿景 (H)";
     }
 
     private void BuildLeftRail()
@@ -750,14 +812,14 @@ public partial class Main : Control
         rail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 12));
         AddChild(rail);
 
-        (DrawerMode Mode, string Label, IconKind Icon)[] items =
+        (DrawerMode Mode, string Label, IconKind Icon, string Tip)[] items =
         [
-            (DrawerMode.None, "世界", IconKind.Globe),
-            (DrawerMode.Dispatch, "调度", IconKind.Rail),
-            (DrawerMode.Cabinet, "内阁", IconKind.Cabinet),
-            (DrawerMode.Diplomacy, "外交", IconKind.Compass),
-            (DrawerMode.Military, "军务", IconKind.Shield),
-            (DrawerMode.Governance, "工民", IconKind.Factory)
+            (DrawerMode.None, "世界", IconKind.Globe, "返回 1936 全球世界政区图全景并重置视角"),
+            (DrawerMode.Dispatch, "调度", IconKind.Rail, "调度工作台：燃油合同、护航、春耕运力与隔离预测 (C)"),
+            (DrawerMode.Cabinet, "内阁", IconKind.Cabinet, "神兽内阁：六席晨会简报、五席正式审议与时代百科 (B)"),
+            (DrawerMode.Diplomacy, "外交", IconKind.Compass, "七国外交反应与主动公开规划器 (V)"),
+            (DrawerMode.Military, "军务", IconKind.Shield, "三军编队调防、多战区排班与防线推演 (G)"),
+            (DrawerMode.Governance, "工民", IconKind.Factory, "180 日控制件断供与百户民生治理总控台 (N)")
         ];
 
         for (int i = 0; i < items.Length; i++)
@@ -771,6 +833,7 @@ public partial class Main : Control
                 if (item.Mode == DrawerMode.None) ShowWorld();
                 else SetDrawer(drawer == item.Mode ? DrawerMode.None : item.Mode);
             });
+            btn.TooltipText = item.Tip;
             ThemeTokens.StyleGhostTab(btn, false);
             var glyph = new IconGlyph(item.Icon, ThemeTokens.Gold, 18) { Position = new(20, 7) };
             btn.AddChild(glyph);
@@ -785,6 +848,7 @@ public partial class Main : Control
             audioManager?.Play(SfxKind.Telegraph);
             OpenTelegramOrEpilogue();
         });
+        telegramRailBtn.TooltipText = "处理待批急电、浏览本季新闻剪报与执政复盘 (E)";
         ThemeTokens.StyleGhostTab(telegramRailBtn, false);
         var tgGlyph = new IconGlyph(IconKind.Alert, ThemeTokens.Gold, 18) { Position = new(20, 7) };
         telegramRailBtn.AddChild(tgGlyph);
@@ -795,29 +859,22 @@ public partial class Main : Control
         telegramUnreadDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.Alert, ThemeTokens.PaperLight, 5, 1));
         telegramRailBtn.AddChild(telegramUnreadDot);
 
-        // Compact utility rail below primary commands (Grand Strategy, Archives, Mods, Guide, Menu)
-        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 220), ZIndex = 30 };
+        // Compact 3-button utility rail below primary commands (Grand Strategy, Archives, System Modal)
+        // Low-frequency tools (Mods M, Guide F1, Audio/Display Settings, Restart) now live inside System / Settings.
+        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 140), ZIndex = 30 };
         utilRail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("091c20e8"), ThemeTokens.BrassLine, 8, 1, 8));
         AddChild(utilRail);
 
-        grandQuickBtn = ThemeTokens.MakeButton(utilRail, "规划 Y", 6, 8, 60, 36, 11, font, OpenGrandCampaign);
+        grandQuickBtn = ThemeTokens.MakeButton(utilRail, "规划 Y", 6, 8, 60, 38, 11, font, OpenGrandCampaign);
         grandQuickBtn.TooltipText = "打开 1936–1949 大战略、国家工程与列强危机拍板 (Y)";
 
-        var archBtn = ThemeTokens.MakeButton(utilRail, "档案 L", 6, 50, 60, 34, 11, font,
+        var archBtn = ThemeTokens.MakeButton(utilRail, "档案 L", 6, 52, 60, 38, 11, font,
             () => SetDrawer(drawer == DrawerMode.Archive ? DrawerMode.None : DrawerMode.Archive));
         archBtn.TooltipText = "国家存档与时间线回溯分支 (L)";
         railBtns[DrawerMode.Archive] = archBtn;
 
-        var modBtn = ThemeTokens.MakeButton(utilRail, "扩展 M", 6, 90, 60, 34, 11, font,
-            () => SetDrawer(drawer == DrawerMode.Mods ? DrawerMode.None : DrawerMode.Mods));
-        modBtn.TooltipText = "声明式扩展包与剧本预设 (M)";
-        railBtns[DrawerMode.Mods] = modBtn;
-
-        guideQuickBtn = ThemeTokens.MakeButton(utilRail, "指南 F1", 6, 130, 60, 34, 11, font, TogglePlaytestGuide);
-        guideQuickBtn.TooltipText = "查看下一步、买油流程和攻防操作 (F1)";
-
-        menuQuickBtn = ThemeTokens.MakeButton(utilRail, "菜单", 6, 172, 60, 38, 11, font, () => OpenMainMenu(inGamePauseMode: true));
-        menuQuickBtn.TooltipText = "主菜单 / 系统设置 / 存档管理 / 新手演练 (Esc)";
+        menuQuickBtn = ThemeTokens.MakeButton(utilRail, "系统", 6, 96, 60, 36, 11, font, OpenPauseSystemModal);
+        menuQuickBtn.TooltipText = "打开战局系统弹窗：设置、指南(F1)、扩展包(M)、重开或返回主菜单 (Esc)";
     }
 
     private static bool IsBureauDrawer(DrawerMode m) =>
@@ -868,6 +925,20 @@ public partial class Main : Control
                 inspectorOpen = true;
                 mapCanvas.FocusRoute(alert.TargetArg);
                 Refresh();
+                break;
+            case ActionTarget.WorldRegion when alert.TargetArg != null:
+                worldMapMode = true;
+                selectedWorldRegion = alert.TargetArg;
+                inspectorOpen = true;
+                SetDrawer(DrawerMode.None);
+                worldMapCanvas.FocusRegion(alert.TargetArg);
+                Refresh();
+                break;
+            case ActionTarget.WorldDeploy when alert.TargetArg != null:
+                worldMapMode = true;
+                SetDrawer(DrawerMode.None);
+                worldMapCanvas.FocusRegion(alert.TargetArg);
+                OpenDeployment(alert.TargetArg);
                 break;
         }
     }
@@ -996,6 +1067,7 @@ public partial class Main : Control
             Refresh();
         };
         worldActionPanel.DeploymentRequested += OpenDeployment;
+        worldActionPanel.BuildRequested += OpenRegionBuild;
         worldActionPanel.ContractRequested += OpenContract;
         worldActionPanel.DiplomacyRequested += () =>
         {
@@ -1137,12 +1209,12 @@ public partial class Main : Control
         dayCounter = ThemeTokens.MakeLabel(centerDock, "", 592, 41, 230, 22, 12, ThemeTokens.PaperLight, font);
         statusChips = ThemeTokens.MakeLabel(centerDock, "", 14, 60, 808, 18, 11, ThemeTokens.Mint, font);
 
-        // Bottom-right compact utility capsule
+        // Bottom-right compact utility capsule (only safe high-frequency actions; Restart moved to System modal)
         var utilDock = new Panel { Position = new(1250, 800), Size = new(334, 84), ZIndex = 30 };
         utilDock.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 14));
         AddChild(utilDock);
 
-        finishBtn = ThemeTokens.MakeButton(utilDock, "下一封来电", 12, 12, 106, 34, 13, font, () =>
+        finishBtn = ThemeTokens.MakeButton(utilDock, "下一封来电", 12, 12, 166, 34, 13, font, () =>
         {
             playing = false;
             if (InContinuation) { AdvanceFromMap(365); return; }
@@ -1157,8 +1229,8 @@ public partial class Main : Control
             Refresh();
         });
         finishBtn.TooltipText = "快进到下一封待处理来电。若没有来电，推进到季末。";
-        ThemeTokens.MakeButton(utilDock, "快速存档", 126, 12, 98, 34, 13, font, QuickSave);
-        ThemeTokens.MakeButton(utilDock, "重开本局", 232, 12, 90, 34, 13, font, () => Restart(planIndex));
+        var quickSaveBtn = ThemeTokens.MakeButton(utilDock, "快速存档", 186, 12, 136, 34, 13, font, QuickSave);
+        quickSaveBtn.TooltipText = "立即原子保存当前进度（SHA-256 校验，自动备份）";
         branchTag = ThemeTokens.MakeLabel(utilDock, "", 12, 54, 310, 20, 11, ThemeTokens.Dim, font, HorizontalAlignment.Center);
     }
 
@@ -1253,35 +1325,248 @@ public partial class Main : Control
         ThemeTokens.MakeButton(archivePanel, "预设剧本", 316, 18, 92, 32, 12, font, () => SetDrawer(DrawerMode.Presets));
         ThemeTokens.MakeButton(archivePanel, "×", 418, 18, 32, 32, 18, font, () => SetDrawer(DrawerMode.None));
 
-        var infoCard = new Panel { Position = new(20, 74), Size = new(430, 64) };
+        var infoCard = new Panel { Position = new(20, 74), Size = new(430, 56) };
         infoCard.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("102c32"), ThemeTokens.BrassLine, 6, 1));
         archivePanel.AddChild(infoCard);
-        archBranch = ThemeTokens.MakeLabel(infoCard, "", 14, 8, 402, 48, 13, ThemeTokens.Foreground, font,
+        archBranch = ThemeTokens.MakeLabel(infoCard, "", 14, 6, 402, 44, 12, ThemeTokens.Foreground, font,
             HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
 
-        ThemeTokens.MakeButton(archivePanel, "原子保存当前", 20, 150, 208, 36, 14, font, QuickSave, primary: true);
-        ThemeTokens.MakeButton(archivePanel, "当前另存分支", 242, 150, 208, 36, 14, font, ForkFromCurrent);
-        btnForkPrev = ThemeTokens.MakeButton(archivePanel, "从上个决策节点回溯开分支", 20, 194, 430, 34, 13, font, ForkFromPreviousCheckpoint);
+        archiveSaveNameInput = new LineEdit
+        {
+            Position = new(20, 138),
+            Size = new(276, 32),
+            PlaceholderText = "输入存档名称（留空则自动命名）"
+        };
+        archiveSaveNameInput.AddThemeFontOverride("font", font);
+        archiveSaveNameInput.AddThemeFontSizeOverride("font_size", 12);
+        archiveSaveNameInput.AddThemeColorOverride("font_color", ThemeTokens.PaperLight);
+        archiveSaveNameInput.AddThemeColorOverride("font_placeholder_color", ThemeTokens.Dim);
+        archiveSaveNameInput.AddThemeStyleboxOverride("normal", ThemeTokens.MakeFlat(ThemeTokens.InkCard, ThemeTokens.BrassLine, 5, 1));
+        archiveSaveNameInput.AddThemeStyleboxOverride("focus", ThemeTokens.MakeFlat(ThemeTokens.InkCard, ThemeTokens.GoldBright, 5, 1));
+        archiveSaveNameInput.TextSubmitted += _ => SaveFromArchiveInput();
+        archivePanel.AddChild(archiveSaveNameInput);
 
-        ThemeTokens.MakeLabel(archivePanel, "自动记录的关键决策节点", 20, 240, 300, 20, 12, ThemeTokens.Gold, font);
-        checkpointContainer = new Control { Position = new(20, 264), Size = new(430, 64) };
+        ThemeTokens.MakeButton(archivePanel, "原子保存当前", 304, 138, 146, 32, 13, font, SaveFromArchiveInput, primary: true);
+        ThemeTokens.MakeButton(archivePanel, "当前另存分支", 20, 178, 152, 32, 12, font, ForkFromCurrent);
+        btnForkPrev = ThemeTokens.MakeButton(archivePanel, "从上个决策节点回溯开分支", 180, 178, 270, 32, 12, font, ForkFromPreviousCheckpoint);
+
+        ThemeTokens.MakeLabel(archivePanel, "自动记录的关键决策节点", 20, 220, 300, 20, 12, ThemeTokens.Gold, font);
+        checkpointContainer = new Control { Position = new(20, 244), Size = new(430, 62) };
         archivePanel.AddChild(checkpointContainer);
 
-        ThemeTokens.MakeLabel(archivePanel, "已保存档案（读档后自动保持暂停）", 20, 336, 360, 20, 12, ThemeTokens.Gold, font);
-        for (int i = 0; i < 5; i++)
+        ThemeTokens.MakeLabel(archivePanel, "已保存档案（可滚动浏览 · 读档自动暂停）", 20, 314, 380, 20, 12, ThemeTokens.Gold, font);
+        var saveScroll = new ScrollContainer
         {
-            int idx = i;
-            int y = 362 + i * 52;
-            var row = new Panel { Position = new(20, y), Size = new(430, 46) };
-            row.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("123238"), new Color("d7b06b35"), 5, 1));
-            archivePanel.AddChild(row);
-            var info = ThemeTokens.MakeLabel(row, "（空档位）", 12, 4, 326, 38, 12, ThemeTokens.Dim, font,
-                HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
-            var loadBtn = ThemeTokens.MakeButton(row, "读档", 346, 8, 72, 30, 13, font, () => LoadListedSave(idx));
-            saveSlotRows.Add((row, info, loadBtn));
-        }
+            Position = new(20, 338),
+            Size = new(430, 282),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
+        };
+        archivePanel.AddChild(saveScroll);
+        archiveSavesBox = new VBoxContainer { CustomMinimumSize = new(418, 0), Size = new(418, 0) };
+        archiveSavesBox.AddThemeConstantOverride("separation", 6);
+        saveScroll.AddChild(archiveSavesBox);
 
         archFeedback = ThemeTokens.MakeLabel(archivePanel, "", 20, 626, 430, 22, 12, ThemeTokens.Mint, font);
+    }
+
+    private void SaveFromArchiveInput()
+    {
+        string custom = archiveSaveNameInput?.Text.Trim() ?? "";
+        QuickSaveNamed(custom);
+        if (archiveSaveNameInput != null)
+        {
+            archiveSaveNameInput.Text = "";
+            archiveSaveNameInput.ReleaseFocus();
+        }
+    }
+
+    private string BuildCampaignStatusLine()
+    {
+        var curDate = InContinuation && session.GrandCampaign != null
+            ? session.GrandCampaign.Date
+            : Sim.CurrentDate;
+        string modeTag = InContinuation ? "1936–1949 大战略" : $"首季 第 {Sim.Day}/{scenario.Duration} 日";
+        string perfNote = lastStepMs > 0 ? $" · 日结 {lastStepMs:F2}ms" : "";
+        return $"{curDate:yyyy / MM / dd}   ·   {modeTag}   ·   {session.BranchLabel}（#{session.Sequence}{perfNote}）";
+    }
+
+    private bool HasActiveProgress() => Sim.Day > 0 || session.Sequence > 0 || InContinuation;
+
+    private void OpenPauseSystemModal()
+    {
+        playing = false;
+        HidePopovers();
+        tooltip.HideCard();
+        pauseSystemModal.Open(BuildCampaignStatusLine(), userSettings);
+        Refresh();
+    }
+
+    private void OpenInGameSettingsPage()
+    {
+        playing = false;
+        HidePopovers();
+        RefreshSaveList();
+        var curDate = InContinuation && session.GrandCampaign != null
+            ? session.GrandCampaign.Date
+            : Sim.CurrentDate;
+        mainMenuView.OpenSettingsPage(
+            inGamePauseMode: true,
+            listedSaves,
+            scenario.Plans.Select(p => p.Name).ToArray(),
+            planIndex,
+            userSettings.SoundEnabled,
+            session.EnsureWorldMap(worldAtlas),
+            $"{curDate:yyyy / MM / dd}   ·   当前战局实况（{session.BranchLabel}）");
+        mainMenuView.SyncSettings(userSettings);
+        Refresh();
+    }
+
+    private void ConfirmReturnToTitle()
+    {
+        if (!interactiveEvents)
+        {
+            pauseSystemModal.Close();
+            OpenMainMenu(inGamePauseMode: false);
+            return;
+        }
+        confirmDialog.Open(
+            title: "返回标题主菜单",
+            body: $"当前处于 {BuildCampaignStatusLine()}。\n返回标题主菜单将暂停并离开当前战局界面，未保存的进度不会自动写入磁盘。",
+            confirmText: "直接返回（不保存）",
+            onConfirmAction: () =>
+            {
+                pauseSystemModal.Close();
+                SetDrawer(DrawerMode.None);
+                OpenMainMenu(inGamePauseMode: false);
+            },
+            isDanger: true,
+            warningHint: "建议选择「先快存再返回」，以便随时从国家档案库续玩本局。",
+            saveAndProceedText: "先快存再返回",
+            onSaveAndProceedAction: () =>
+            {
+                QuickSave();
+                pauseSystemModal.Close();
+                SetDrawer(DrawerMode.None);
+                OpenMainMenu(inGamePauseMode: false);
+            });
+    }
+
+    private void ConfirmQuitGame(bool inGame)
+    {
+        if (!interactiveEvents)
+        {
+            GetTree().Quit();
+            return;
+        }
+        if (inGame && HasActiveProgress())
+        {
+            confirmDialog.Open(
+                title: "退出《潮汐 1936》",
+                body: $"当前处于 {BuildCampaignStatusLine()}。\n退出游戏将关闭客户端，未保存的决策与推演进度将会丢失。",
+                confirmText: "直接退出（不保存）",
+                onConfirmAction: () => GetTree().Quit(),
+                isDanger: true,
+                warningHint: "可选择「先快存再退出」，自动写入带 SHA-256 校验的本地存档。",
+                saveAndProceedText: "先快存再退出",
+                onSaveAndProceedAction: () =>
+                {
+                    QuickSave();
+                    GetTree().Quit();
+                });
+        }
+        else
+        {
+            confirmDialog.Open(
+                title: "退出《潮汐 1936》",
+                body: "确定要关闭《潮汐 1936》客户端吗？",
+                confirmText: "确认退出",
+                onConfirmAction: () => GetTree().Quit(),
+                isDanger: true,
+                warningHint: "本地存档与系统设置均已安全保留。");
+        }
+    }
+
+    private void ConfirmRestartCampaign(bool openFirstEventAfter)
+    {
+        void DoRestart()
+        {
+            pauseSystemModal.Close();
+            epilogueView.Visible = false;
+            SetDrawer(DrawerMode.None);
+            Restart(planIndex);
+            if (openFirstEventAfter) MaybeOpenPendingEvent();
+        }
+        if (!interactiveEvents || !HasActiveProgress())
+        {
+            DoRestart();
+            return;
+        }
+        confirmDialog.Open(
+            title: "重新开始本局",
+            body: $"当前处于 {BuildCampaignStatusLine()}。\n重新开始将清空当前战局进度，并按「{scenario.Plans[planIndex].Name}」重置回 1936 年元旦。",
+            confirmText: "确认重开本局",
+            onConfirmAction: DoRestart,
+            isDanger: true,
+            warningHint: "未保存的当前战局进度无法撤销；如需留档请先取消并快速存档。");
+    }
+
+    private void ConfirmPresetRestart(int idx)
+    {
+        void DoPreset()
+        {
+            Restart(idx);
+            SetDrawer(DrawerMode.None);
+        }
+        if (!interactiveEvents || !HasActiveProgress())
+        {
+            DoPreset();
+            return;
+        }
+        string presetName = scenario.Plans[idx].Name;
+        confirmDialog.Open(
+            title: $"切换预设：{presetName}",
+            body: $"切换到预设方案「{presetName}」会立即重置当前战局至 1936 年元旦，并覆盖当前未保存的进度。",
+            confirmText: "确认切换并重开",
+            onConfirmAction: DoPreset,
+            isDanger: true,
+            warningHint: $"当前战局：{BuildCampaignStatusLine()}。");
+    }
+
+    private void ConfirmForkCheckpoint(int cpDay, string label, Action? beforeFork = null)
+    {
+        void DoFork()
+        {
+            beforeFork?.Invoke();
+            ForkFromCheckpoint(cpDay, label);
+        }
+        if (!interactiveEvents)
+        {
+            DoFork();
+            return;
+        }
+        confirmDialog.Open(
+            title: $"回溯至第 {cpDay} 日开启新分支",
+            body: $"即将从「{label}（第 {cpDay} 日）」另开一条新的世界线分支并切换过去继续推演。",
+            confirmText: "确认回溯开分支",
+            onConfirmAction: DoFork,
+            isDanger: false,
+            warningHint: "新分支将自动落盘保存；若需保留当前分支最新进展，请确认已快速存档。");
+    }
+
+    private void ConfirmLoadSave(string path, bool fromTitleMenu)
+    {
+        if (!interactiveEvents || fromTitleMenu || !HasActiveProgress())
+        {
+            LoadSaveByPath(path);
+            return;
+        }
+        confirmDialog.Open(
+            title: "读取历史存档",
+            body: $"当前战局（{BuildCampaignStatusLine()}）正在进行中。\n读取旧存档将替换当前内存中的战局进度，读档后时间保持暂停。",
+            confirmText: "确认读取存档",
+            onConfirmAction: () => LoadSaveByPath(path),
+            isDanger: true,
+            warningHint: "如当前战局尚未保存，请先取消并点击「快速存档」。");
     }
 
     private void BuildPresetsPopover()
@@ -1291,7 +1576,7 @@ public partial class Main : Control
         AddChild(presetPanel);
 
         ThemeTokens.MakeLabel(presetPanel, "预设开局路线", 18, 14, 240, 26, 18, ThemeTokens.PaperLight, font);
-        ThemeTokens.MakeLabel(presetPanel, "选择任一预设将以该方案重新开始", 18, 42, 308, 18, 11, ThemeTokens.Dim, font);
+        ThemeTokens.MakeLabel(presetPanel, "选择任一预设将以该方案重新开始（需确认）", 18, 42, 308, 18, 11, ThemeTokens.Dim, font);
         ThemeTokens.MakeButton(presetPanel, "×", 296, 12, 30, 30, 16, font, () => SetDrawer(DrawerMode.None));
 
         for (int i = 0; i < scenario.Plans.Length; i++)
@@ -1302,11 +1587,7 @@ public partial class Main : Control
                 : p.Contract == "rail" ? "压低日耗，护航时需防断供"
                 : p.Contract == "small" ? "低风险小单，无舰队占用"
                 : p.Escort ? "稳妥扩港，5,000份满载护航" : "稳妥扩港，省油留港待命";
-            var b = ThemeTokens.MakeButton(presetPanel, "", 16, 70 + i * 48, 312, 42, 13, font, () =>
-            {
-                Restart(idx);
-                SetDrawer(DrawerMode.None);
-            });
+            var b = ThemeTokens.MakeButton(presetPanel, "", 16, 70 + i * 48, 312, 42, 13, font, () => ConfirmPresetRestart(idx));
             ThemeTokens.MakeLabel(b, p.Name, 12, 3, 288, 20, 13, ThemeTokens.PaperLight, font);
             ThemeTokens.MakeLabel(b, sub, 12, 22, 288, 16, 11, ThemeTokens.Dim, font);
             presetBtns.Add(b);
@@ -1355,7 +1636,15 @@ public partial class Main : Control
         ThemeTokens.MakeButton(dateJumpPanel, "跳过来电，按预案直达期末", 14, 213, 214, 30, 12, font, () =>
         {
             dateJumpPanel.Visible = false;
-            if (!Sim.Complete) Finish();
+            if (Sim.Complete) return;
+            if (!interactiveEvents) { Finish(); return; }
+            confirmDialog.Open(
+                title: "跳过来电直达第 90 日期末",
+                body: $"当前为第 {Sim.Day} 日。此操作将跳过剩余所有待批急电，严格按当前预设方案自动推演至第 {scenario.Duration} 日封账。",
+                confirmText: "确认直达期末",
+                onConfirmAction: Finish,
+                isDanger: true,
+                warningHint: "如遇世界地图战报或紧急断供仍会记录；推进完成后无法撤回（可通过档案节点开分支）。");
         }, danger: true);
         var r = scenario.Rules;
         (string Label, Func<int> TargetDay)[] targets =
@@ -1391,6 +1680,7 @@ public partial class Main : Control
             actions.Add(($"聚焦 {reg.Name}", () => { selectedWorldRegion = reg.Id; worldMapCanvas.FocusRegion(reg.Id); Refresh(); }));
             if (ctrlCode == WorldMapEngine.PlayerNationCode)
             {
+                actions.Add(("区域建设与资源开发", () => OpenRegionBuild(reg.Id)));
                 actions.Add(("选择编队调防", () => OpenDeployment(reg.Id)));
                 actions.Add(("查看军务编队 (G)", () => SetDrawer(DrawerMode.Military)));
                 actions.Add(("规划国家工程 (Y)", OpenGrandCampaign));
@@ -1422,6 +1712,76 @@ public partial class Main : Control
             contextBtns.Add(btn);
         }
         contextMenu.Visible = true;
+    }
+
+    private void OpenNationalPolicy()
+    {
+        playing = false;
+        HidePopovers();
+        worldActionPanel.CancelPreview();
+        policyModal.Open(session.EnsureWorldMap(worldAtlas));
+        Refresh();
+    }
+
+    private void OnNationalLawRequested(EconomyLawKind? eco, TradeLawKind? trade, ConscriptionLawKind? con)
+    {
+        var rc = session.SetNationalLaw(worldAtlas, eco, trade, con);
+        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Accepted)
+            policyModal.RefreshState(session.EnsureWorldMap(worldAtlas));
+        Refresh();
+    }
+
+    private void OnPolicyCardRequested(string cardId)
+    {
+        var rc = session.EquipPolicyCard(worldAtlas, cardId);
+        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Accepted)
+            policyModal.RefreshState(session.EnsureWorldMap(worldAtlas));
+        Refresh();
+    }
+
+    private void OnNationalFocusRequested(string focusId)
+    {
+        var rc = session.StartNationalFocus(worldAtlas, focusId);
+        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Accepted)
+            policyModal.RefreshState(session.EnsureWorldMap(worldAtlas));
+        Refresh();
+    }
+
+    private void OpenRegionBuild(string regionId)
+    {
+        playing = false;
+        HidePopovers();
+        worldActionPanel.CancelPreview();
+        selectedWorldRegion = regionId;
+        inspectorOpen = true;
+        Refresh();
+        regionBuildModal.Open(session.EnsureWorldMap(worldAtlas), regionId, session.AvailableWorldSupply);
+    }
+
+    private void OnRegionBuildStart(string regionId, RegionBuildingKind kind)
+    {
+        var rc = session.StartRegionBuild(worldAtlas, regionId, kind);
+        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Accepted)
+            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply);
+        Refresh();
+    }
+
+    private void OnRegionBuildCancel(string buildId)
+    {
+        var rc = session.CancelRegionBuild(worldAtlas, buildId);
+        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (rc.Status == ReceiptStatus.Accepted)
+            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply);
+        Refresh();
     }
 
     private void OpenDeployment(string regionId)
@@ -1572,6 +1932,22 @@ public partial class Main : Control
 
     private void OnGrandAdvance(int days, bool stopOnEvent)
     {
+        if (!Sim.Complete && !InContinuation && interactiveEvents)
+        {
+            confirmDialog.Open(
+                title: "提前结束首季并转入 14 年大战略",
+                body: $"当前仅推进至首季第 {Sim.Day}/{scenario.Duration} 日。\n提前转入续局将永久结束首季 90 天精细物流调度，直接按今日库存接续 1936–1949 大战略。",
+                confirmText: "确认结束首季并转入",
+                onConfirmAction: () => ExecuteGrandAdvance(days, stopOnEvent),
+                isDanger: true,
+                warningHint: "转入后无法退回首季调度；建议先在档案库保存一份首季进度。");
+            return;
+        }
+        ExecuteGrandAdvance(days, stopOnEvent);
+    }
+
+    private void ExecuteGrandAdvance(int days, bool stopOnEvent)
+    {
         if (session.GrandCampaign?.PendingDecision is { } pending)
         {
             string msg = $"请先在右侧批复《{pending.Title.Trim('《', '》')}》后再继续推进至下个节点。";
@@ -1594,11 +1970,23 @@ public partial class Main : Control
 
     private void OnGrandEnableSandbox()
     {
-        var next = session.StrategyDirective with { Mode = VictoryMode.Sandbox };
-        var rc = session.Submit(CommandEnvelope.StrategyVision(session.NextRequestId("grand"), next), session.CurrentRevision);
-        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
-        grandView.ShowNotice(rc.Message, rc.Status == ReceiptStatus.Rejected);
-        Refresh();
+        if (session.StrategyDirective.Mode == VictoryMode.Sandbox) return;
+        void ApplySandbox()
+        {
+            var next = session.StrategyDirective with { Mode = VictoryMode.Sandbox };
+            var rc = session.Submit(CommandEnvelope.StrategyVision(session.NextRequestId("grand"), next), session.CurrentRevision);
+            SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+            grandView.ShowNotice(rc.Message, rc.Status == ReceiptStatus.Rejected);
+            Refresh();
+        }
+        if (!interactiveEvents) { ApplySandbox(); return; }
+        confirmDialog.Open(
+            title: "切入完全自由沙盒模式",
+            body: "切换至自由沙盒模式将关闭胜负评分与 1949 年底时限约束，允许世界跨越 1950 年代无限演化。",
+            confirmText: "确认切入自由沙盒",
+            onConfirmAction: ApplySandbox,
+            isDanger: false,
+            warningHint: "未来档案馆与动态历史事件仍会继续演化，你也可随时在愿景面板切回动态战役。");
     }
 
     private void OnTheaterCommitted(TheaterDirective directive)
@@ -1611,10 +1999,25 @@ public partial class Main : Control
 
     private void OnStrategyCommitted(StrategyDirective directive)
     {
-        var env = CommandEnvelope.StrategyVision(session.NextRequestId("vision"), directive);
-        var rc = session.Submit(env, session.CurrentRevision);
-        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
-        Refresh();
+        void ApplyStrat()
+        {
+            var env = CommandEnvelope.StrategyVision(session.NextRequestId("vision"), directive);
+            var rc = session.Submit(env, session.CurrentRevision);
+            SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+            Refresh();
+        }
+        if (interactiveEvents && directive.Mode == VictoryMode.Sandbox && session.StrategyDirective.Mode != VictoryMode.Sandbox)
+        {
+            confirmDialog.Open(
+                title: "切入完全自由沙盒模式",
+                body: "确认将当前战役模式切换为「完全自由沙盒」？胜负评定与 1949 年底时限将同步解除。",
+                confirmText: "确认切入自由沙盒",
+                onConfirmAction: ApplyStrat,
+                isDanger: false,
+                warningHint: "未来档案馆与世界演化将继续运行。");
+            return;
+        }
+        ApplyStrat();
     }
 
     private void OnGovernanceDirectiveCommitted(GovernanceDirective directive)
@@ -1649,8 +2052,14 @@ public partial class Main : Control
         Refresh();
     }
 
-    private void OnCouncilProposalEnact(string title, CommandEnvelope rawCmd)
+    private void OnCouncilProposalEnact(string proposalId, string title, CommandEnvelope rawCmd)
     {
+        if (ScenarioEvents.IsProposalActive(session, proposalId))
+        {
+            SetFeedback($"《{title}》已是当前生效预案，无需重复颁布。", false);
+            Refresh();
+            return;
+        }
         var env = rawCmd with { RequestId = session.NextRequestId("council") };
         var rc = session.Submit(env, session.CurrentRevision);
         SetFeedback(rc.Status == ReceiptStatus.Accepted
@@ -1868,17 +2277,35 @@ public partial class Main : Control
 
     private void ApplyCompiledMods(CompiledContent nextCompiled, string[] selectedDirs)
     {
-        compiledContent = nextCompiled;
-        activeModDirs = selectedDirs;
-        mapCanvas.UpdateScenario(scenario);
-        selectedRoute = null;
-        Restart(planIndex);
-        SetDrawer(DrawerMode.None);
-        string msg = nextCompiled.LoadedPacks.Length == 0
-            ? "已切换至「仅基础内容」并重新开局。"
-            : $"已加载 {nextCompiled.LoadedPacks.Length} 个扩展包（{string.Join(", ", nextCompiled.LoadedPacks.Select(p => p.Name))}）并重新开局。";
-        SetFeedback(msg, false);
-        Refresh();
+        void ExecuteApply()
+        {
+            compiledContent = nextCompiled;
+            activeModDirs = selectedDirs;
+            mapCanvas.UpdateScenario(scenario);
+            selectedRoute = null;
+            Restart(planIndex);
+            SetDrawer(DrawerMode.None);
+            string msg = nextCompiled.LoadedPacks.Length == 0
+                ? "已切换至「仅基础内容」并重新开局。"
+                : $"已加载 {nextCompiled.LoadedPacks.Length} 个扩展包（{string.Join(", ", nextCompiled.LoadedPacks.Select(p => p.Name))}）并重新开局。";
+            SetFeedback(msg, false);
+            Refresh();
+        }
+        if (!interactiveEvents || !HasActiveProgress())
+        {
+            ExecuteApply();
+            return;
+        }
+        string combo = nextCompiled.LoadedPacks.Length == 0
+            ? "仅基础内容"
+            : string.Join("、", nextCompiled.LoadedPacks.Select(p => p.Name));
+        confirmDialog.Open(
+            title: "应用扩展包并重载新局",
+            body: $"将切换内容组合为「{combo}」并立即重启新局（当前未保存战局进度将被重置）。",
+            confirmText: "确认应用并重载",
+            onConfirmAction: ExecuteApply,
+            isDanger: true,
+            warningHint: "扩展包改动内容指纹，旧组合的存档仍保留在磁盘上不受影响。");
     }
 
     private void SetDraftContract(string contractId)
@@ -2075,7 +2502,7 @@ public partial class Main : Control
     {
         var prev = session.Checkpoints.LastOrDefault(c => c.Day < Sim.Day) ?? session.Checkpoints.FirstOrDefault();
         if (prev == null) { SetFeedback("暂无可回溯节点。", true); Refresh(); return; }
-        ForkFromCheckpoint(prev.Day, prev.Label);
+        ConfirmForkCheckpoint(prev.Day, prev.Label);
     }
 
     private void LoadListedSave(int idx)
@@ -2374,6 +2801,13 @@ public partial class Main : Control
         var severe = wAdv.Reactions.Where(r => r.IsSevere && !wAdv.CompletedBattles.Any(b => b.Reactions.Contains(r))).ToArray();
         if (severe.Length > 0 && interactiveEvents)
             worldReports.Enqueue(() => worldWarReportModal.OpenForeignCrisis(worldAtlas, wm, severe));
+        foreach (var log in wAdv.NewLogs.Where(l => l.ActionLabel is "建设竣工" or "国策完成"))
+        {
+            audioManager?.Play(SfxKind.Stamp);
+            actionFeedback?.Push(log.Summary, FeedbackTone.Success, playSound: false);
+        }
+        foreach (var doneReg in wAdv.CompletedBuildRegions)
+            worldMapCanvas.TriggerBuildCompleteBurst(doneReg);
         foreach (var log in wAdv.NewLogs.Where(l => l.ActionLabel is "等待补给" or "战役中止"))
             SetFeedback(log.Summary, true);
         if (!interactiveEvents || !wAdv.ShouldPause) return false;
@@ -2397,12 +2831,14 @@ public partial class Main : Control
 
     public override void _Process(double delta)
     {
-        if (deploymentView.Visible) return;
+        if (deploymentView.Visible || regionBuildModal.Visible || policyModal.Visible || confirmDialog.Visible || pauseSystemModal.Visible) return;
         if (worldReports.Count > 0) ShowNextWorldReport();
         zoomLabel.Text = $"{Math.Round((worldMapMode ? worldMapCanvas.ZoomLevel : mapCanvas.ZoomLevel) * 100)}%";
 
         // GDD 09 §5.1: Smooth WASD / Arrow camera pan when no modal/text box has focus
-        if (!searchOverlay.IsEditing && !eventModal.Visible && !worldWarReportModal.Visible && !epilogueView.Visible && !mainMenuView.Visible && !tutorialOverlay.Visible)
+        bool typingInBox = searchOverlay.IsEditing || (archiveSaveNameInput != null && archiveSaveNameInput.HasFocus());
+        if (!typingInBox && !eventModal.Visible && !worldWarReportModal.Visible && !epilogueView.Visible
+            && !mainMenuView.Visible && !tutorialOverlay.Visible && !prologueView.Visible && !grandEpilogueModal.Visible)
         {
             Vector2 pan = Vector2.Zero;
             if (Input.IsKeyPressed(Key.W) || Input.IsKeyPressed(Key.Up)) pan.Y -= 1;
@@ -2492,12 +2928,42 @@ public partial class Main : Control
 
     public override void _Input(InputEvent input)
     {
+        // Click outside DateJump / ContextMenu popovers dismisses them immediately
+        if (input is InputEventMouseButton { Pressed: true } mb)
+        {
+            if (dateJumpPanel.Visible
+                && !dateJumpPanel.GetGlobalRect().HasPoint(mb.Position)
+                && !dateBtn.GetGlobalRect().HasPoint(mb.Position))
+            {
+                dateJumpPanel.Visible = false;
+            }
+            if (contextMenu.Visible && !contextMenu.GetGlobalRect().HasPoint(mb.Position))
+            {
+                contextMenu.Visible = false;
+            }
+            return;
+        }
+
         if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
+
+        if (confirmDialog.Visible)
+        {
+            if (key.Keycode == Key.Escape) confirmDialog.Close();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
 
         if (deploymentView.Visible)
         {
-            if (key.Keycode == Key.Escape) deploymentView.Close();
-            GetViewport().SetInputAsHandled();
+            if (key.Keycode == Key.Escape)
+            {
+                deploymentView.Close();
+                GetViewport().SetInputAsHandled();
+            }
+            else if (key.Keycode is not (Key.Enter or Key.KpEnter))
+            {
+                GetViewport().SetInputAsHandled();
+            }
             return;
         }
 
@@ -2506,6 +2972,9 @@ public partial class Main : Control
             if (prologueView.Visible) { prologueView.CompletePrologue(); GetViewport().SetInputAsHandled(); return; }
             if (grandEpilogueModal.Visible) { grandEpilogueModal.Visible = false; GetViewport().SetInputAsHandled(); return; }
             if (tutorialOverlay.Visible) { if (!tutorialOverlay.CloseDeployment()) tutorialOverlay.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
+            if (pauseSystemModal.Visible) { pauseSystemModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
+            if (policyModal.Visible) { policyModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
+            if (regionBuildModal.Visible) { regionBuildModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (mainMenuView.Visible)
             {
                 mainMenuView.Back();
@@ -2521,12 +2990,12 @@ public partial class Main : Control
             if (worldActionPanel.CancelPreview()) { Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (drawer != DrawerMode.None) { SetDrawer(DrawerMode.None); GetViewport().SetInputAsHandled(); return; }
             if (selectedRoute != null) { selectedRoute = null; Refresh(); GetViewport().SetInputAsHandled(); return; }
-            OpenMainMenu(inGamePauseMode: true);
+            OpenPauseSystemModal();
             GetViewport().SetInputAsHandled();
             return;
         }
 
-        if (mainMenuView.Visible || tutorialOverlay.Visible || eventModal.Visible || worldWarReportModal.Visible || epilogueView.Visible || prologueView.Visible || grandEpilogueModal.Visible) return;
+        if (pauseSystemModal.Visible || policyModal.Visible || regionBuildModal.Visible || mainMenuView.Visible || tutorialOverlay.Visible || eventModal.Visible || worldWarReportModal.Visible || epilogueView.Visible || prologueView.Visible || grandEpilogueModal.Visible) return;
 
         // Ctrl/Cmd+F toggles search even while editing
         if (key.Keycode == Key.F && (key.CtrlPressed || key.MetaPressed))
@@ -2537,8 +3006,8 @@ public partial class Main : Control
             return;
         }
 
-        // GDD 09 §5.1: Do not bleed single-key shortcuts while typing in search box
-        if (searchOverlay.IsEditing) return;
+        // GDD 09 §5.1: Do not bleed single-key shortcuts while typing in search or save-name box
+        if (searchOverlay.IsEditing || (archiveSaveNameInput != null && archiveSaveNameInput.HasFocus())) return;
 
         switch (key.Keycode)
         {
@@ -2557,6 +3026,7 @@ public partial class Main : Control
             case Key.H: SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision); break;
             case Key.T: SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater); break;
             case Key.Y: OpenGrandCampaign(); break;
+            case Key.P: OpenNationalPolicy(); break;
             case Key.Tab: ToggleWorldMap(); break;
             case Key.F1: TogglePlaytestGuide(); break;
             default: return;
@@ -2572,6 +3042,8 @@ public partial class Main : Control
         var d = Sim.Latest;
         var r = scenario.Rules;
         var port = Sim.Stocks.Single(s => s.Id == "S");
+        var devB = RegionDevelopmentEngine.EvaluateNationalBonus(worldAtlas, session.WorldMap);
+        var trFlow = WorldMapEngine.EvaluateDailyTradeFlow(worldAtlas, session.WorldMap);
         return idx switch
         {
             0 => new("仓内粮食", "全国三地储粮合计（不含在途）",
@@ -2579,33 +3051,33 @@ public partial class Main : Control
                 new("上海港 S", $"{Sim.Stocks.Single(s => s.Id == "S").Grain:N0} 份"),
                 new("江淮工厂 F", $"{Sim.Stocks.Single(s => s.Id == "F").Grain:N0} 份"),
                 new("内陆农区 A", $"{Sim.Stocks.Single(s => s.Id == "A").Grain:N0} 份"),
-                new("国内在途", $"{d?.DomesticTransit(Cargo.Grain) ?? 0:N0} 份", ThemeTokens.Mint),
+                new("农垦开发 / 粮贸", $"+{devB.DailyGrain + trFlow.GrainIn} 份/日", ThemeTokens.Mint),
                 new("日口粮消耗", $"-{scenario.Nodes.Sum(n => n.Ration)} 份/日", ThemeTokens.Amber)
-            ], "农业产地每日产粮 140 份，通过支线与主干分发。", IconKind.Grain),
+            ], "农业产地每日产粮 140 份，建设现代农垦粮仓或签署粮贸协定可额外增产。", IconKind.Grain),
 
             1 => new("港口燃油", "上海港实存与可用结构",
             [
                 new("燃油实存", $"{port.Fuel:N0} 份", ThemeTokens.Gold),
                 new("其中硬预留", $"{port.Held:N0} 份", ThemeTokens.Amber),
                 new("可调拨自由油", $"{port.Fuel - port.Held:N0} 份", ThemeTokens.Mint),
-                new("日炼化产出", $"+{d?.FuelOutput ?? r.Refining} 份/日", ThemeTokens.Mint),
+                new("日炼化 + 开发 + 商路", $"+{(d?.FuelOutput ?? r.Refining) + devB.DailyFuel + trFlow.FuelIn} 份/日（开发+{devB.DailyFuel} / 商路+{trFlow.FuelIn}）", ThemeTokens.Mint),
                 new("日基础交通", $"-{d?.FuelDemand ?? (r.Refining + 100)} 份/日", ThemeTokens.Alert)
-            ], "硬预留油不可用于日常交通，需防止误期断供。", IconKind.Fuel),
+            ], "硬预留油不可用于日常交通；本土能源勘探与海外石油易货均可实时增油。", IconKind.Fuel),
 
             2 => new("电力余量", "全国共享电网富余容量",
             [
-                new("总供电", $"{r.Power} MW", ThemeTokens.Gold),
+                new("总供电", $"{r.Power + devB.PowerMwBonus} MW（开发+{devB.PowerMwBonus} MW）", ThemeTokens.Gold),
                 new("民生保障", $"-{r.CivilPower} MW"),
                 new("炼化 / 制造", $"-{r.Refining} / -{r.Manufacturing} MW"),
                 new("电气化铁路", d?.Electric == true ? $"-{r.RailPower} MW" : "未启用", d?.Electric == true ? ThemeTokens.Mint : ThemeTokens.Dim)
-            ], "供电不足时可在调度工作台切换铁路/工厂优先级。", IconKind.Power),
+            ], "建设「区域发电与特高压网」可直接提升电网余量并节约日常交通燃油。", IconKind.Power),
 
             3 => new("工业开工", "江淮工厂产能利用率",
             [
-                new("实际日产", $"{d?.GoodsOutput ?? r.Manufacturing} 件"),
-                new("额定产能", $"{r.Manufacturing} 件/日"),
+                new("实际日产 + 园区", $"+{(d?.GoodsOutput ?? r.Manufacturing) + devB.DailyGoods} 件/日（园区+{devB.DailyGoods}）"),
+                new("商路易货支出", trFlow.GoodsOut > 0 ? $"-{trFlow.GoodsOut} 件/日" : "无", trFlow.GoodsOut > 0 ? ThemeTokens.Amber : ThemeTokens.Dim),
                 new("厂存工业品", $"{Sim.Stocks.Single(s => s.Id == "F").Goods:N0} 件", ThemeTokens.Gold)
-            ], "用于支付海外扩建或铁路电气化合同设备。", IconKind.Factory),
+            ], "用于支付海外合同设备、本土区域建设与双边石油易货。", IconKind.Factory),
 
             _ => new("民生满意度", "全国社会稳定与保障评价",
             [
@@ -2784,6 +3256,13 @@ public partial class Main : Control
         theaterPillBtn.Text = blkCnt > 0 ? $"东亚·封{blkCnt}(T)" : "东亚15区(T)";
         ThemeTokens.StyleButton(theaterPillBtn, active: thActive, primary: thActive);
 
+        var polNow = NationalPolicyEngine.GetState(session.WorldMap);
+        policyPillBtn.Text = polNow.ActiveFocus != null
+            ? $"国策 {polNow.ActiveFocus.ProgressPct}% (P)"
+            : $"国策·{polNow.PoliticalPower}PP (P)";
+        ThemeTokens.StyleButton(policyPillBtn, active: policyModal.Visible,
+            primary: !policyModal.Visible && polNow.ActiveFocus == null && (polNow.CompletedFocusIds?.Length ?? 0) < 9);
+
         bool visActive = drawer == DrawerMode.Vision;
         string modeTag = session.StrategyDirective.Mode == VictoryMode.Sandbox ? "沙盒" : "愿景";
         visionPillBtn.Text = $"档案馆 · {modeTag} (H)";
@@ -2793,13 +3272,9 @@ public partial class Main : Control
         ThemeTokens.StyleButton(worldMapPillBtn);
 
         ThemeTokens.StyleButton(grandQuickBtn, active: drawer == DrawerMode.Grand, primary: Sim.Complete && drawer != DrawerMode.Grand);
-        ThemeTokens.StyleButton(guideQuickBtn, active: playtestGuideView.Visible);
-        ThemeTokens.StyleButton(menuQuickBtn, active: mainMenuView.Visible);
+        ThemeTokens.StyleButton(menuQuickBtn, active: pauseSystemModal.Visible || mainMenuView.Visible);
         if (playtestGuideView.Visible)
-        {
             playtestGuideView.Bind(session);
-            guideQuickBtn.TooltipText = $"最近单日结算 {lastStepMs:F2} ms · {Engine.GetFramesPerSecond()} FPS";
-        } else guideQuickBtn.TooltipText = "查看下一步、买油流程和攻防操作 (F1)";
 
         // Toggle active map canvas layer (1936 Global Political World Map vs Yangtze Dispatch Map)
         var wmState = session.EnsureWorldMap(worldAtlas);
@@ -2808,7 +3283,8 @@ public partial class Main : Control
         mapCanvas.Visible = !worldMapMode;
         if (worldMapMode) worldMapCanvas.BindState(wmState, selectedWorldRegion, worldMapLens, session.TheaterDirective.BlockedZones);
 
-        objectiveHud.Visible = !worldMapMode && drawer == DrawerMode.None && !mainMenuView.Visible && !tutorialOverlay.Visible
+        objectiveHud.Visible = !worldMapMode && drawer == DrawerMode.None && !pauseSystemModal.Visible && !confirmDialog.Visible
+            && !mainMenuView.Visible && !tutorialOverlay.Visible
             && !eventModal.Visible && !worldWarReportModal.Visible && !epilogueView.Visible && !playtestGuideView.Visible
             && !prologueView.Visible && !grandEpilogueModal.Visible;
         if (objectiveHud.Visible)
@@ -2895,12 +3371,15 @@ public partial class Main : Control
                 : rel == WorldDiplomaticStatus.AtWar && wmState.CurrentDay < readyDay ? $"战备中 (剩{readyDay - wmState.CurrentDay}日)"
                 : wmState.CurrentDay < truceDay ? $"休战中 (剩{truceDay - wmState.CurrentDay}日)"
                 : WorldMapEngine.CanStrikeRegion(worldAtlas, wmState, reg.Id) ? "海空/陆地可达" : "内陆暂不可达";
+            int effOil = RegionDevelopmentEngine.GetEffectiveRegionOilYield(worldAtlas, wmState, reg.Id);
+            int effInd = RegionDevelopmentEngine.GetEffectiveRegionIndustryYield(worldAtlas, wmState, reg.Id);
+            int regLv = RegionDevelopmentEngine.GetRegionDev(wmState, reg.Id).TotalLevels;
             string[] wVals =
             [
                 dipTargetCode == "CHN" ? ctrlNat.Name : $"{ctrlNat.Name} · 威{thVal}",
-                dipTargetCode == "CHN" ? "本土核心" : $"{WorldMapCanvas.StatusLabel(rel)}{(inCoal ? "·联防" : "")} ({opinion:+0;-0;0})",
+                dipTargetCode == "CHN" ? $"本土核心 · 开发Lv.{regLv}" : $"{WorldMapCanvas.StatusLabel(rel)}{(inCoal ? "·联防" : "")} ({opinion:+0;-0;0})",
                 isOwn ? $"{WorldMapEngine.GarrisonPower(worldAtlas, wmState, reg.Id)} · {WorldMapEngine.GetFormations(wmState).Count(f => WorldMapEngine.IsStationed(wmState, f, reg.Id))} 支编队" : $"{chnStr} vs {enemyStr}",
-                $"油 {reg.OilYield} · 工 {reg.IndustryYield}",
+                $"油 {effOil} · 工 {effInd}",
                 statusLine
             ];
             for (int i = 0; i < 5; i++)
@@ -3238,26 +3717,76 @@ public partial class Main : Control
                 .Replace("春耕发车前", "春耕")
                 .Replace("开局客轮前", "客轮");
             var cb = ThemeTokens.MakeButton(checkpointContainer, $"D{cp.Day} · {shortLbl}", col * 146, row * 32, 138, 26, 11, font,
-                () => ForkFromCheckpoint(cp.Day, cp.Label));
+                () => ConfirmForkCheckpoint(cp.Day, cp.Label));
             cb.ClipText = true;
             checkpointBtns.Add(cb);
         }
 
-        for (int i = 0; i < saveSlotRows.Count; i++)
+        foreach (var child in archiveSavesBox.GetChildren())
         {
-            var (_, info, loadBtn) = saveSlotRows[i];
-            if (i < listedSaves.Length)
+            archiveSavesBox.RemoveChild(child);
+            child.QueueFree();
+        }
+        if (listedSaves.Length == 0)
+        {
+            var emptyRow = new Panel { CustomMinimumSize = new(416, 56) };
+            emptyRow.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("102a30"), new Color("d7b06b30"), 5, 1));
+            archiveSavesBox.AddChild(emptyRow);
+            ThemeTokens.MakeLabel(emptyRow, "暂无已保存档案。输入名称后点击「原子保存当前」即可归档。", 12, 6, 392, 44, 12, ThemeTokens.Dim, font,
+                HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
+        }
+        else
+        {
+            for (int i = 0; i < listedSaves.Length; i++)
             {
-                var h = listedSaves[i].Header;
-                info.Text = $"{h.Label}\n第 {h.Day:00} 日 · 分支 #{h.BranchId} · 序号 #{h.Sequence}";
-                info.AddThemeColorOverride("font_color", ThemeTokens.PaperLight);
-                loadBtn.Disabled = false;
-            }
-            else
-            {
-                info.Text = "（空档位）";
-                info.AddThemeColorOverride("font_color", ThemeTokens.Dim);
-                loadBtn.Disabled = true;
+                var entry = listedSaves[i];
+                var h = entry.Header;
+                string path = entry.Path;
+                bool confirmDel = pendingArchiveDeletePath == path;
+
+                var row = new Panel { CustomMinimumSize = new(416, 48) };
+                row.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("123238"),
+                    confirmDel ? ThemeTokens.Alert : new Color("d7b06b35"), 5, 1));
+                archiveSavesBox.AddChild(row);
+
+                var info = ThemeTokens.MakeLabel(row,
+                    $"{h.Label}\n第 {h.Day:00} 日 · 分支 #{h.BranchId} · 序号 #{h.Sequence}",
+                    12, 4, 266, 40, 11, ThemeTokens.PaperLight, font,
+                    HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
+                info.TooltipText = $"{h.Label}\n保存时间：{h.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
+
+                int idx = i;
+                ThemeTokens.MakeButton(row, "读档", 284, 9, 58, 30, 12, font, () =>
+                {
+                    pendingArchiveDeletePath = null;
+                    if (interactiveEvents && HasActiveProgress())
+                    {
+                        confirmDialog.Open(
+                            title: $"读取存档：{h.Label}",
+                            body: $"将读取第 {h.Day} 日档案「{h.Label}」，当前内存中未保存的进度会被替换。",
+                            confirmText: "确认读档",
+                            onConfirmAction: () => LoadListedSave(idx),
+                            isDanger: true,
+                            warningHint: "读档后时间保持暂停，可安全核对局面。");
+                    }
+                    else
+                    {
+                        LoadListedSave(idx);
+                    }
+                });
+                ThemeTokens.MakeButton(row, confirmDel ? "确认删" : "删除", 348, 9, 60, 30, 11, font, () =>
+                {
+                    if (pendingArchiveDeletePath == path)
+                    {
+                        pendingArchiveDeletePath = null;
+                        DeleteSaveByPath(path);
+                    }
+                    else
+                    {
+                        pendingArchiveDeletePath = path;
+                        RefreshArchive();
+                    }
+                }, danger: true);
             }
         }
         archFeedback.Text = lastFeedback;
@@ -3721,6 +4250,20 @@ public partial class Main : Control
             var btns = new List<Button>();
             CollectButtons(scope, btns);
             int blocked = 0;
+            var vp = GetViewport();
+
+            // Compute exact visible clipped rect of a button within all ClipContents/ScrollContainer ancestors
+            Rect2 VisibleClippedRect(Control ctrl)
+            {
+                Rect2 vr = ctrl.GetGlobalRect().Intersection(new Rect2(0, 0, 1600, 900));
+                for (var p = ctrl.GetParent() as Control; p != null && p != this; p = p.GetParent() as Control)
+                {
+                    if (p.ClipContents || p is ScrollContainer)
+                        vr = vr.Intersection(p.GetGlobalRect());
+                }
+                return vr;
+            }
+
             foreach (var b in btns)
             {
                 var r = b.GetGlobalRect();
@@ -3730,51 +4273,74 @@ public partial class Main : Control
                     GD.Print($"AUDIT_TINY [{name}] '{b.Text}' rect={r}");
                     continue;
                 }
-                var center = r.GetCenter();
-                if (center.X < 0 || center.Y < 0 || center.X > 1600 || center.Y > 900) continue; // scrolled off-view
-                // Skip buttons whose center is clipped out of an ancestor ScrollContainer / ClipContents control
-                bool clippedOut = false;
-                for (var p = b.GetParent() as Control; p != null && p != this; p = p.GetParent() as Control)
+                var vr = VisibleClippedRect(b);
+                if (vr.Size.X < 6 || vr.Size.Y < 6) continue; // clipped out inside a ScrollContainer
+
+                // Sample 5 points inside the visible portion (center + 4 inset corners)
+                Vector2[] pts =
+                [
+                    vr.GetCenter(),
+                    new(vr.Position.X + vr.Size.X * 0.15f, vr.Position.Y + vr.Size.Y * 0.15f),
+                    new(vr.Position.X + vr.Size.X * 0.85f, vr.Position.Y + vr.Size.Y * 0.15f),
+                    new(vr.Position.X + vr.Size.X * 0.15f, vr.Position.Y + vr.Size.Y * 0.85f),
+                    new(vr.Position.X + vr.Size.X * 0.85f, vr.Position.Y + vr.Size.Y * 0.85f)
+                ];
+
+                totalChecked++;
+                bool anyFail = false;
+                for (int pi = 0; pi < pts.Length; pi++)
                 {
-                    if ((p.ClipContents || p is ScrollContainer) && !p.GetGlobalRect().HasPoint(center))
+                    var pt = pts[pi];
+                    var hit = HitTest(this, pt);
+                    if (hit != b)
                     {
-                        clippedOut = true;
+                        if (skipBackdropCoveredBase && hit == bureauBackdrop) continue;
+                        anyFail = true;
+                        string hitDesc = hit == null ? "<null>" : $"{hit.GetType().Name}({hit.Name})@{hit.GetGlobalRect()}";
+                        if (hit is Label hl) hitDesc += $" text='{hl.Text}'";
+                        else if (hit is Button hb) hitDesc += $" btn='{hb.Text}'";
+                        GD.Print($"AUDIT_BLOCKED [{name}] pt={pi}({pt.X:F0},{pt.Y:F0}) btn='{b.Text}'@{r} hit={hitDesc}");
                         break;
                     }
+
+                    // Also verify via Godot 4's real C++ viewport GUI hit-tester on the center point!
+                    if (pi == 0)
+                    {
+                        var mm = new InputEventMouseMotion { Position = pt, GlobalPosition = pt };
+                        vp.PushInput(mm, false);
+                        var hovered = vp.GuiGetHoveredControl();
+                        if (hovered != null && hovered != b && !b.IsAncestorOf(hovered))
+                        {
+                            anyFail = true;
+                            GD.Print($"AUDIT_ENGINE_MISMATCH [{name}] btn='{b.Text}'@{r} engineHovered={hovered.GetType().Name}({hovered.Name})@{hovered.GetGlobalRect()}");
+                            break;
+                        }
+                    }
                 }
-                if (clippedOut) continue;
-                totalChecked++;
-                var hit = HitTest(this, center);
-                if (hit != b)
+                if (anyFail)
                 {
-                    if (skipBackdropCoveredBase && hit == bureauBackdrop) continue;
                     blocked++;
                     totalBlocked++;
-                    string hitDesc = hit == null ? "<null>" : $"{hit.GetType().Name}({hit.Name})@{hit.GetGlobalRect()}";
-                    if (hit is Label hl) hitDesc += $" text='{hl.Text}'";
-                    GD.Print($"AUDIT_BLOCKED [{name}] btn='{b.Text}'@{r} hit={hitDesc}");
                 }
             }
 
-            // Also check button-vs-button overlaps inside focusRoot (if provided) or across entire screen
-            var visibleBtns = btns.Where(b =>
-            {
-                var c = b.GetGlobalRect().GetCenter();
-                return c.X >= 0 && c.Y >= 0 && c.X <= 1600 && c.Y <= 900;
-            }).ToList();
+            // Also check button-vs-button overlaps across visible clipped rects
+            var visibleBtns = btns
+                .Select(b => (Btn: b, Rect: VisibleClippedRect(b)))
+                .Where(x => x.Rect.Size.X >= 6 && x.Rect.Size.Y >= 6)
+                .ToList();
             for (int i = 0; i < visibleBtns.Count; i++)
             {
-                var r1 = visibleBtns[i].GetGlobalRect();
+                var r1 = visibleBtns[i].Rect;
                 for (int j = i + 1; j < visibleBtns.Count; j++)
                 {
-                    // Skip ancestor/descendant pairs
-                    if (visibleBtns[i].IsAncestorOf(visibleBtns[j]) || visibleBtns[j].IsAncestorOf(visibleBtns[i])) continue;
-                    var r2 = visibleBtns[j].GetGlobalRect();
+                    if (visibleBtns[i].Btn.IsAncestorOf(visibleBtns[j].Btn) || visibleBtns[j].Btn.IsAncestorOf(visibleBtns[i].Btn)) continue;
+                    var r2 = visibleBtns[j].Rect;
                     var inter = r1.Intersection(r2);
                     if (inter.Size.X > 4 && inter.Size.Y > 4)
                     {
                         totalOverlaps++;
-                        GD.Print($"AUDIT_OVERLAP [{name}] '{visibleBtns[i].Text}'@{r1} <-> '{visibleBtns[j].Text}'@{r2}");
+                        GD.Print($"AUDIT_OVERLAP [{name}] '{visibleBtns[i].Btn.Text}'@{r1} <-> '{visibleBtns[j].Btn.Text}'@{r2}");
                     }
                 }
             }
@@ -3783,6 +4349,10 @@ public partial class Main : Control
 
         void CloseAll()
         {
+            confirmDialog.Close();
+            pauseSystemModal.Close();
+            policyModal.Close();
+            regionBuildModal.Close();
             mainMenuView.Visible = false;
             tutorialOverlay.Visible = false;
             prologueView.Visible = false;
@@ -3801,6 +4371,17 @@ public partial class Main : Control
         session.EnsureWorldMap(worldAtlas);
         CloseAll();
         worldMapMode = true; inspectorOpen = true; await CheckScreen("WorldMap");
+        selectedWorldRegion = "JPN_KOR"; await CheckScreen("WorldMap_Foreign");
+        inspectorOpen = false; await CheckScreen("WorldMap_Collapsed");
+        inspectorOpen = true;
+        OpenWorldContextMenu("CHN_EAST", new(600, 420)); await CheckScreen("ContextMenu_World", contextMenu);
+        contextMenu.Visible = false;
+        OpenRegionBuild("CHN_WEST");
+        await CheckScreen("RegionBuildModal", regionBuildModal);
+        regionBuildModal.Close();
+        OpenNationalPolicy();
+        await CheckScreen("NationalPolicyModal_Laws", policyModal);
+        policyModal.Close();
         OpenDeployment("CHN_NORTH");
         await CheckScreen("FormationDeployment", deploymentView);
         deploymentView.Close();
@@ -3808,6 +4389,10 @@ public partial class Main : Control
         await CheckScreen("FormationDestination", deploymentView);
         deploymentView.Close();
         worldMapMode = false; inspectorOpen = true; await CheckScreen("YangtzeMap");
+        selectedRoute = "SA"; await CheckScreen("YangtzeMap_Route");
+        selectedRoute = null;
+        OpenContextMenu("S", null, new(600, 420)); await CheckScreen("ContextMenu_Yangtze", contextMenu);
+        contextMenu.Visible = false;
 
         OpenGrandCampaign();
         if (session.GrandCampaign != null) throw new Exception("planning preview started a campaign");
@@ -3829,7 +4414,15 @@ public partial class Main : Control
         mainMenuView.OpenSubTab("settings"); await CheckScreen("MainMenu_Settings", mainMenuView);
         CloseAll();
 
-        // 3. Pause Menu
+        // 3. In-Game Pause System Modal, ConfirmDialog (2-btn & 3-btn) & Pause Menu
+        OpenPauseSystemModal();
+        await CheckScreen("PauseSystemModal", pauseSystemModal);
+        confirmDialog.Open("确认测试（双键）", "验证双按钮确认弹窗的命中与布局。", "确认执行", () => { }, isDanger: true, warningHint: "测试提示文本");
+        await CheckScreen("ConfirmDialog_2Btn", confirmDialog);
+        confirmDialog.Open("确认测试（三键）", "验证三按钮保存并离开确认弹窗的命中与布局。", "直接离开", () => { }, isDanger: true, warningHint: "建议先快存", saveAndProceedText: "先快存再离开", onSaveAndProceedAction: () => { });
+        await CheckScreen("ConfirmDialog_3Btn", confirmDialog);
+        CloseAll();
+
         OpenMainMenu(inGamePauseMode: true);
         await CheckScreen("PauseMenu", mainMenuView);
         CloseAll();
@@ -3842,18 +4435,18 @@ public partial class Main : Control
         await CheckScreen("Prologue", prologueView);
         CloseAll();
 
-        // 5. Left-rail drawers
+        // 5. Left-rail drawers (WHOLE-SCREEN checks verify zero clashes with HUD chrome!)
         worldMapMode = false;
-        SetDrawer(DrawerMode.Dispatch); await CheckScreen("Dispatch", dispatchPanel);
+        SetDrawer(DrawerMode.Dispatch); await CheckScreen("Dispatch_WholeScreen");
         sheetTab = DispatchSheetTab.Timetable; await CheckScreen("Dispatch_Timetable", dispatchPanel);
         SetDrawer(DrawerMode.Cabinet);
-        cabinetView.SetTab(CabinetView.CabinetTab.Briefing); await CheckScreen("Cabinet_Briefing", cabinetView);
+        cabinetView.SetTab(CabinetView.CabinetTab.Briefing); await CheckScreen("Cabinet_Briefing_WholeScreen");
         cabinetView.SetTab(CabinetView.CabinetTab.Deliberation); await CheckScreen("Cabinet_Delib", cabinetView);
         cabinetView.SetTab(CabinetView.CabinetTab.Lore); await CheckScreen("Cabinet_Lore", cabinetView);
-        SetDrawer(DrawerMode.Inbox); await CheckScreen("NewsInbox", newsInboxView);
-        SetDrawer(DrawerMode.Archive); await CheckScreen("Archive", archivePanel);
-        SetDrawer(DrawerMode.Presets); await CheckScreen("Presets", presetPanel);
-        SetDrawer(DrawerMode.Mods); await CheckScreen("Mods", modManagerView);
+        SetDrawer(DrawerMode.Inbox); await CheckScreen("NewsInbox_WholeScreen");
+        SetDrawer(DrawerMode.Archive); await CheckScreen("Archive_WholeScreen");
+        SetDrawer(DrawerMode.Presets); await CheckScreen("Presets_WholeScreen");
+        SetDrawer(DrawerMode.Mods); await CheckScreen("Mods_WholeScreen");
 
         // 6. All 6 Strategic Bureaus + BureauNavBar
         foreach (var (m, root, lbl) in new (DrawerMode, Control, string)[]
@@ -3888,7 +4481,7 @@ public partial class Main : Control
         CloseAll();
 
         // 7. Playtest Guide, DateJump, Search, EventModal, Epilogue, GrandEpilogue, WorldWarReport
-        playtestGuideView.Visible = true; Refresh(); await CheckScreen("PlaytestGuide", playtestGuideView);
+        playtestGuideView.Visible = true; Refresh(); await CheckScreen("PlaytestGuide_WholeScreen");
         playtestGuideView.Visible = false;
         RebuildDateJumpPopover(); dateJumpPanel.Visible = true; await CheckScreen("DateJump", dateJumpPanel);
         dateJumpPanel.Visible = false;
@@ -3914,6 +4507,9 @@ public partial class Main : Control
 
         Restart(0);
         var wm = session.EnsureWorldMap(worldAtlas);
+        deploymentView.Open(wm, "CHN_EAST");
+        await CheckScreen("DeploymentView", deploymentView);
+        deploymentView.Close();
         var (_, wr) = session.ApplyWorldMapAction(worldAtlas, "declare_war", "JPN", "JPN_KOR");
         worldWarReportModal.OpenWarDeclaration(worldAtlas, session.WorldMap!, "JPN", "JPN_KOR", wr);
         await CheckScreen("WorldWarReport", worldWarReportModal);

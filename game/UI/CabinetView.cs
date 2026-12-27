@@ -56,7 +56,7 @@ public sealed partial class CabinetView : Control
     private Button actionButton = null!;
 
     // Deliberation widgets
-    private readonly List<(string Id, Button Btn)> proposalBtns = [];
+    private readonly List<(string Id, string ShortLabel, Button Btn)> proposalBtns = [];
     private Label chairHeadline = null!, chairSplit = null!;
     private readonly List<(Panel Card, Label Stance, Label Reason, Label Tag)> voteCards = [];
     private Label tallyLabel = null!, conflictLabel = null!;
@@ -65,7 +65,7 @@ public sealed partial class CabinetView : Control
     public event Action? OpenDispatchRequested;
     public event Action? OpenTimetableRequested;
     public event Action? OpenInboxRequested;
-    public event Action<string, CommandEnvelope>? ProposalEnactRequested;
+    public event Action<string, string, CommandEnvelope>? ProposalEnactRequested;
     public event Action? CloseRequested;
 
     public CabinetView(Font font, ImageTexture[] portraits)
@@ -376,12 +376,13 @@ public sealed partial class CabinetView : Control
         for (int i = 0; i < propIds.Length; i++)
         {
             string pid = propIds[i];
-            var btn = ThemeTokens.MakeButton(delibPane, propShort[i], 28 + i * 216, 86, 204, 36, 13, font, () =>
+            string shortLabel = propShort[i];
+            var btn = ThemeTokens.MakeButton(delibPane, shortLabel, 28 + i * 216, 86, 204, 36, 13, font, () =>
             {
                 selectedProposalId = pid;
                 RefreshDeliberation();
             });
-            proposalBtns.Add((pid, btn));
+            proposalBtns.Add((pid, shortLabel, btn));
         }
 
         // Qilin Chair Banner (non-voting chair per GDD 09 §7.4)
@@ -451,8 +452,8 @@ public sealed partial class CabinetView : Control
     {
         if (boundSession == null) return;
         var delib = ScenarioEvents.Deliberate(boundSession, selectedProposalId);
-        if (!delib.CanEnact || delib.Command == null) return;
-        ProposalEnactRequested?.Invoke(delib.Title, delib.Command);
+        if (!delib.CanSubmit || delib.Command == null) return;
+        ProposalEnactRequested?.Invoke(delib.ProposalId, delib.Title, delib.Command);
     }
 
     public void Bind(CampaignSession session)
@@ -507,8 +508,12 @@ public sealed partial class CabinetView : Control
     private void RefreshDeliberation()
     {
         if (boundSession == null) return;
-        foreach (var (id, btn) in proposalBtns)
+        foreach (var (id, shortLabel, btn) in proposalBtns)
+        {
+            bool activeProp = ScenarioEvents.IsProposalActive(boundSession, id);
+            btn.Text = activeProp ? $"{shortLabel} ✓" : shortLabel;
             ThemeTokens.StyleButton(btn, id == selectedProposalId);
+        }
 
         var delib = ScenarioEvents.Deliberate(boundSession, selectedProposalId);
         chairHeadline.Text = delib.ChairSummary;
@@ -532,12 +537,27 @@ public sealed partial class CabinetView : Control
             tagLbl.Text = $"[依据] {v.EvidenceTag}";
         }
 
-        string statusWord = delib.HardConflicts.Length > 0
-            ? "存在硬冲突（即使票数足够亦禁止强行执行）"
-            : delib.SupportCount >= delib.RequiredVotes ? "审议通过，可正式颁布" : "赞成票未达 3 票，建议暂缓或改议";
+        bool executed = delib.AlreadyActive && delib.HardConflicts.Length > 0;
+        string statusWord = executed
+            ? $"已于第 {delib.ExecutionDay} 日执行落地"
+            : delib.AlreadyActive
+                ? $"当前已生效（第 {delib.ExecutionDay} 日执行）"
+                : delib.HardConflicts.Length > 0
+                    ? "存在硬冲突（即使票数足够亦禁止强行执行）"
+                    : delib.SupportCount >= delib.RequiredVotes ? "审议通过，可正式颁布" : "赞成票未达 3 票，建议暂缓或改议";
         tallyLabel.Text = $"表决统计：赞成 {delib.SupportCount} / 5（需 ≥ {delib.RequiredVotes} 票）  ·  {statusWord}";
 
-        if (delib.HardConflicts.Length > 0)
+        if (executed)
+        {
+            conflictLabel.Text = $"该决议已于第 {delib.ExecutionDay} 日正式执行生效，当前阶段窗口已关闭，不可追改。";
+            conflictLabel.AddThemeColorOverride("font_color", new Color("1f6b56"));
+        }
+        else if (delib.AlreadyActive)
+        {
+            conflictLabel.Text = $"该决议已是当前生效预案（将于第 {delib.ExecutionDay} 日正式执行，无需重复颁布；截止前如需改判，可切换其他方案重新审议）。";
+            conflictLabel.AddThemeColorOverride("font_color", new Color("1f6b56"));
+        }
+        else if (delib.HardConflicts.Length > 0)
         {
             conflictLabel.Text = "硬冲突阻断项：" + string.Join("；", delib.HardConflicts);
             conflictLabel.AddThemeColorOverride("font_color", ThemeTokens.Vermilion);
@@ -549,12 +569,24 @@ public sealed partial class CabinetView : Control
         }
         else
         {
-            conflictLabel.Text = "五席权限、库存与时间窗核验无硬冲突，可直接经由正式命令接口颁布执行。";
+            conflictLabel.Text = $"五席权限、库存与时间窗核验无硬冲突，颁布后将替换当前对应预案（第 {delib.ExecutionDay} 日前仍可改议）。";
             conflictLabel.AddThemeColorOverride("font_color", new Color("1f6b56"));
         }
 
-        enactBtn.Disabled = !delib.CanEnact;
-        enactBtn.Text = delib.CanEnact ? $"颁布：{delib.Title} →" : delib.HardConflicts.Length > 0 ? "硬冲突阻断，不可颁布" : "赞成票不足 (需≥3票)";
+        ThemeTokens.StyleButton(enactBtn, active: true, onPaper: true);
+        if (delib.AlreadyActive)
+        {
+            enactBtn.AddThemeStyleboxOverride("disabled", ThemeTokens.MakeButtonBox(new Color("dcebe3"), new Color("1f6b5688"), 4, 1));
+            enactBtn.AddThemeColorOverride("font_disabled_color", new Color("1f6b56"));
+        }
+        enactBtn.Disabled = !delib.CanSubmit;
+        enactBtn.Text = executed
+            ? "已执行落地 ✓"
+            : delib.AlreadyActive
+                ? "已采纳 · 当前生效 ✓"
+                : delib.CanEnact
+                    ? $"颁布：{delib.Title} →"
+                    : delib.HardConflicts.Length > 0 ? "硬冲突阻断，不可颁布" : "赞成票不足 (需≥3票)";
     }
 }
 

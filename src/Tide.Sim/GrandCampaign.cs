@@ -103,7 +103,9 @@ public sealed record GrandCampaignState(
     string? CustomOrderOverride = null,
     ActiveNationalProject[]? ActiveProjects = null,
     string[]? CompletedProjectIds = null,
-    string[]? CompletedProjects = null)
+    string[]? CompletedProjects = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? AppliedDecisionChoices = null)
 {
     public double Satisfaction => SatisfactionPermille / 100.0;
     public bool Reached1949End => Date >= new DateOnly(1949, 12, 31);
@@ -112,6 +114,8 @@ public sealed record GrandCampaignState(
         (CompletedProjectIds != null && CompletedProjectIds.Contains(id, StringComparer.Ordinal))
         || (CompletedProjects != null && CompletedProjects.Contains(id, StringComparer.Ordinal));
     public bool IsProjectActive(string id) => ActiveProjects != null && ActiveProjects.Any(p => p.Id == id);
+    public bool HasDecisionChoice(string choiceId) =>
+        AppliedDecisionChoices != null && AppliedDecisionChoices.Contains(choiceId, StringComparer.Ordinal);
 }
 
 public sealed record GrandProjectSpec(
@@ -267,8 +271,17 @@ public static class GrandCampaignEngine
         var date = cur.Date;
 
         var completedGrandProjects = new HashSet<string>(cur.CompletedProjects ?? [], StringComparer.Ordinal);
+        var appliedChoices = new HashSet<string>(cur.AppliedDecisionChoices ?? [], StringComparer.Ordinal);
         bool hasGrandNwOil = completedGrandProjects.Contains("proj_nw_oil");
         bool hasUhvGrid = completedGrandProjects.Contains("proj_uhv_grid");
+        bool hasModernOverseasOil = appliedChoices.Contains("oil_modernize");
+        bool hasModernOccupiedGov = appliedChoices.Contains("gov_modern_integrate");
+        bool hasFarEastOverlandOil = appliedChoices.Contains("open_far_east_line");
+        bool hasFinancialClearing = appliedChoices.Contains("lead_standard") || appliedChoices.Contains("shanghai_clearing");
+        bool bankUndercapitalized = gov.Bank.FinalState.Capital < 0;
+        bool balancedHarvest = gov.Harvest.UnpressedBeans == 0;
+        int theaterMaxFlow = theater.NetworkFlow?.TotalMaxCapacity ?? (theaterReachable ? 3500 : 0);
+        bool shanghaiPortCongested = theater.MajorPorts.Any(p => p.ZoneId == "EC" && p.Congested);
 
         var atlas = WorldAtlas.Default;
         int partners = WorldMapEngine.CountTradePartners(tradeMap, dip);
@@ -332,29 +345,40 @@ public static class GrandCampaignEngine
                 }
             }
 
-            // 2. Coupled Daily Resource Flows (East Asia 15-Zone + WorldMap Captures + National Projects)
+            // 2. Coupled Daily Resource Flows (East Asia 15-Zone + WorldMap Captures + Regional Builds + Policy/Focus/Era + Active Trade Deals)
             var (overseasOil, overseasGoods, capturedForeign, controlsOverseasOil) =
-                EvaluateOverseasYield(atlas, tradeMap, esBlocked, ssBlocked, hasPortProj);
+                EvaluateOverseasYield(atlas, tradeMap, esBlocked, ssBlocked, hasPortProj, hasModernOverseasOil);
+            var devBonus = RegionDevelopmentEngine.EvaluateNationalBonus(atlas, tradeMap);
+            var polMods = NationalPolicyEngine.EvaluateModifiers(tradeMap);
+            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(atlas, tradeMap, esBlocked && ssBlocked);
+            bool payTradeBarter = tradeFlow.ActiveDealCount > 0 && (tradeFlow.GoodsOut == 0 || goods >= tradeFlow.GoodsOut);
+            int tradeFuelIn = payTradeBarter ? tradeFlow.FuelIn : 0;
+            int tradeGrainIn = payTradeBarter ? tradeFlow.GrainIn : 0;
+            int tradeGoodsOut = payTradeBarter ? tradeFlow.GoodsOut : 0;
+            int tradeTreasuryIn = payTradeBarter ? tradeFlow.TreasuryIn : 0;
             int worldCoalitionCount = tradeMap?.CoalitionMembers?.Length ?? 0;
+            int worldAtWarCount = tradeMap != null ? WorldMapEngine.GetAtWarNations(tradeMap).Length : 0;
 
             int coalitionPenaltyPct = coalIdx >= (int)CoalitionStage.TradeRestrictions ? 42
                 : coalIdx >= (int)CoalitionStage.CommonNote ? 16 : 0;
 
             int baseSeaImport = (ssBlocked || !theaterReachable) ? 0
-                : esBlocked ? 62   // Detour via South China Sea -> Pearl River Delta -> inland rail!
+                : esBlocked ? (theaterMaxFlow < 2000 ? Math.Max(18, 62 * theaterMaxFlow / 2000) : 62)
                 : 96;              // Direct Borneo -> East China Sea -> Shanghai tanker flow
             if (hasPortProj && baseSeaImport > 0) baseSeaImport += 28;
-            int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100;
+            else if (shanghaiPortCongested && !esBlocked && baseSeaImport > 10) baseSeaImport -= 4;
+            int overlandOilBonus = hasFarEastOverlandOil ? 14 : 0;
+            int seaFuelImport = baseSeaImport * (100 - coalitionPenaltyPct) / 100 + overlandOilBonus + tradeFuelIn;
 
-            // Domestic refining + Northwest/Daqing energy expansion vs progressive multi-year industrial/civil demand
+            // Domestic refining + Northwest/Daqing energy expansion + Regional Oil/Power development + Policy/Focus/Era
             int yearsElapsed = Math.Max(0, date.Year - 1936);
-            int domesticFuel = 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasOilProj ? 32 : hasGrandNwOil ? 28 : 0);
+            int domesticFuel = Math.Max(0, 52 + Math.Min(117, yearsElapsed * 9) + (subDone ? 20 : 0) + (hasOilProj ? 32 : hasGrandNwOil ? 28 : 0) + devBonus.DailyFuel + polMods.DailyFuelBonus);
 
             int yearDemandGrowth = Math.Min(91, yearsElapsed * (electricRail ? 5 : 7));
-            int baseFuelDemand = Math.Max(40, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasRailProj ? 18 : 0) - (hasUhvGrid ? 16 : 0));
-            int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked || capturedForeign > 0 ? 1 : 0;
-            int garrisonFuel = capturedForeign * 6;
-            int garrisonGoods = capturedForeign * 2;
+            int baseFuelDemand = Math.Max(30, (electricRail ? 98 : 118) + yearDemandGrowth + (ecGridTight ? 6 : 0) - (hasRailProj ? 18 : 0) - (hasUhvGrid ? 16 : 0) - polMods.DailyFuelSaving);
+            int milMobilized = coalIdx >= (int)CoalitionStage.TradeRestrictions || esBlocked || ssBlocked || capturedForeign > 0 || worldAtWarCount > 0 ? 1 : 0;
+            int garrisonFuel = hasModernOccupiedGov ? capturedForeign * 3 : capturedForeign * 6;
+            int garrisonGoods = hasModernOccupiedGov ? capturedForeign : capturedForeign * 2;
             int milFuel = Math.Max(4, (milMobilized == 1 ? 30 : 14) + garrisonFuel - (hasDockProj ? 6 : 0));
             int milGoods = (milMobilized == 1 ? 14 : 4) + garrisonGoods;
 
@@ -370,10 +394,10 @@ public static class GrandCampaignEngine
             int controlDelta = domControlOut + tradeControlIn - controlDemand;
             control = Math.Clamp(control + controlDelta, 0, 2000);
 
-            int goodsOut = (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3) + (hasCtrlProj ? 8 : 0) + overseasGoods;
+            int goodsOut = Math.Max(8, (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3) + (hasCtrlProj ? 8 : 0) + overseasGoods + devBonus.DailyGoods + polMods.DailyGoodsDelta);
             // A partner adds demand, subject to production and domestic commitments.
-            int goodsExport = Math.Min(Math.Min(goodsOut / 2, partners * 5), Math.Max(0, goods + goodsOut - milGoods - 16));
-            int goodsDelta = goodsOut - goodsExport - milGoods - 16;
+            int goodsExport = Math.Min(Math.Min(goodsOut / 2, partners * 5), Math.Max(0, goods + goodsOut - milGoods - 16 - tradeGoodsOut));
+            int goodsDelta = goodsOut - goodsExport - milGoods - 16 - tradeGoodsOut;
             goods = Math.Clamp(goods + goodsDelta, 0, 50000);
 
             var orders = settleOperations?.Invoke(fuel, goods, hasDockProj) ?? default;
@@ -388,13 +412,14 @@ public static class GrandCampaignEngine
             fuelDelta -= orders.Fuel;
             goodsDelta -= orders.Goods;
 
-            grain = Math.Clamp(grain + 22 - 18, 0, 30000);
+            grain = Math.Clamp(grain + (balancedHarvest ? 24 : 22) + devBonus.DailyGrain + tradeGrainIn + polMods.DailyGrainBonus - 18, 0, 30000);
 
-            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0) + (hasPortProj ? 15 : 0);
+            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0) + (hasPortProj ? 15 : 0) + (hasFinancialClearing ? 24 : 0) + devBonus.DailyTreasury + tradeTreasuryIn + polMods.DailyTreasuryBonus;
             int modernUpkeep = Math.Min(65, yearsElapsed * 5);
             int welfareSpend = (gov.Directive.EffectiveCity.PurchaseAid ? 34 : 0)
                 + (gov.Directive.EffectiveCity.JobRetraining ? 14 : 0);
-            int govSpend = 112 + modernUpkeep + welfareSpend + milMobilized * 34;
+            int bankDrag = bankUndercapitalized ? 12 : 0;
+            int govSpend = 112 + modernUpkeep + welfareSpend + milMobilized * 34 + bankDrag;
             int treasuryDelta = taxRev - govSpend;
             treasury = Math.Clamp(treasury + treasuryDelta, 0, 999999);
 
@@ -423,13 +448,26 @@ public static class GrandCampaignEngine
                     else if (sat > eqSat) sat = Math.Max(eqSat, sat - 8);
                 }
 
+                // Couple WorldMap frontline readiness & active wars into Grand Campaign state
+                if (tradeMap != null)
+                {
+                    var liveForms = WorldMapEngine.GetFormations(tradeMap);
+                    int avgFormReady = (int)Math.Round(liveForms.Average(WorldMapEngine.Readiness));
+                    if (avgFormReady < readiness) readiness = Math.Max(40, (readiness * 2 + avgFormReady) / 3);
+                    if (worldAtWarCount > 0)
+                    {
+                        crisis = Math.Min(100, crisis + 1);
+                        if (worldCoalitionCount >= 3 && coalIdx < (int)CoalitionStage.DefensePact) coalIdx++;
+                    }
+                }
+
                 // Coalition drift based on player's active stance, trust, and military deterrence
                 if (ruptureStance)
                 {
                     crisis = Math.Min(100, crisis + 1);
                     if (crisis >= 65 && coalIdx < (int)CoalitionStage.DefensePact) coalIdx++;
                 }
-                else if (pledgeStance && trust >= 55 && !esBlocked)
+                else if (pledgeStance && trust >= 55 && !esBlocked && worldAtWarCount == 0)
                 {
                     if (crisis > 15) crisis--;
                     if (crisis <= 30 && coalIdx > (int)CoalitionStage.InformationSharing) coalIdx--;
@@ -518,7 +556,8 @@ public static class GrandCampaignEngine
             CustomOrderOverride: customOrder,
             ActiveProjects: activeProjects.ToArray(),
             CompletedProjectIds: completedProjects.Order(StringComparer.Ordinal).ToArray(),
-            CompletedProjects: completedGrandProjects.Order(StringComparer.Ordinal).ToArray());
+            CompletedProjects: completedGrandProjects.Order(StringComparer.Ordinal).ToArray(),
+            AppliedDecisionChoices: appliedChoices.Count > 0 ? appliedChoices.Order(StringComparer.Ordinal).ToArray() : null);
 
         void AddEvent(string id, string era, string title, string cause, string impact, bool isAlert = false)
         {
@@ -608,7 +647,7 @@ public static class GrandCampaignEngine
     }
 
     public static (int OverseasOil, int OverseasGoods, int CapturedForeignCount, bool ControlsOverseasOil) EvaluateOverseasYield(
-        WorldAtlas atlas, WorldMapState? worldMap, bool esBlocked, bool ssBlocked, bool hasDeepPorts)
+        WorldAtlas atlas, WorldMapState? worldMap, bool esBlocked, bool ssBlocked, bool hasDeepPorts, bool hasModernizedOil = false)
     {
         if (worldMap == null) return (0, 0, 0, false);
         int oil = 0, goods = 0, foreignCount = 0;
@@ -622,15 +661,53 @@ public static class GrandCampaignEngine
             bool isMaritime = r.Id is "DEI_OIL" or "PER_GULF" or "SEA_IND" or "JPN_HOME" or "AUS_DOM" or "GBR_HOME" or "USA_WEST" or "USA_EAST";
             int seaFactorPct = !isMaritime ? 100 : ssBlocked ? 15 : esBlocked ? 65 : 100;
             if (hasDeepPorts && seaFactorPct >= 65) seaFactorPct = Math.Min(120, seaFactorPct + 20);
+            bool pacified = WorldMapEngine.GetRegionCompliance(atlas, worldMap, r.Id) >= 80;
             if (r.OilYield > 0)
             {
                 if (r.Id is "DEI_OIL" or "PER_GULF" or "SEA_IND") hasOilZone = true;
-                oil += Math.Max(1, r.OilYield * seaFactorPct / 100);
+                int zoneOil = Math.Max(1, r.OilYield * seaFactorPct / 100);
+                if (hasModernizedOil) zoneOil = zoneOil * 125 / 100;
+                if (pacified) zoneOil = zoneOil * 125 / 100;
+                oil += zoneOil;
             }
             if (r.IndustryYield > 0)
-                goods += Math.Max(1, r.IndustryYield * seaFactorPct / 400);
+            {
+                int zoneGoods = Math.Max(1, r.IndustryYield * seaFactorPct / 400);
+                if (pacified) zoneGoods = zoneGoods * 125 / 100;
+                goods += zoneGoods;
+            }
         }
         return (oil, goods, foreignCount, hasOilZone);
+    }
+
+    public static GrandCampaignState ApplyDisclosureEffect(GrandCampaignState state, DisclosurePlan disclosure)
+    {
+        int trustDelta = disclosure.Stance switch
+        {
+            DiplomaticStance.Pledge => 5,
+            DiplomaticStance.Neutral => 1,
+            DiplomaticStance.Exclusion => -4,
+            DiplomaticStance.Rupture => -10,
+            _ => 0
+        };
+        int crisisDelta = disclosure.Stance switch
+        {
+            DiplomaticStance.Pledge => -5,
+            DiplomaticStance.Neutral => 0,
+            DiplomaticStance.Exclusion => 6,
+            DiplomaticStance.Rupture => 12,
+            _ => 0
+        };
+        if (disclosure.Content == DisclosureContent.Fleet) crisisDelta += 4;
+        int coalDelta = disclosure.Stance == DiplomaticStance.Pledge && state.CoalitionStageIndex > 1 ? -1
+            : disclosure.Stance == DiplomaticStance.Rupture && state.CoalitionStageIndex < 5 ? 1 : 0;
+
+        return state with
+        {
+            Trust = Math.Clamp(state.Trust + trustDelta, 0, 100),
+            Crisis = Math.Clamp(state.Crisis + crisisDelta, 0, 100),
+            CoalitionStageIndex = Math.Clamp(state.CoalitionStageIndex + coalDelta, 0, 7)
+        };
     }
 
     private static void EvaluateWorldAiBackgroundEvents(
@@ -701,6 +778,7 @@ public static class GrandCampaignEngine
             IsAlert: choice.CrisisDelta > 0 || choice.EnableEastSeaBlockade);
 
         var nextChronicle = state.Chronicle.Append(entry).ToArray();
+        var nextChoices = new HashSet<string>(state.AppliedDecisionChoices ?? [], StringComparer.Ordinal) { choice.Id };
         var nextState = state with
         {
             Fuel = nextFuel,
@@ -714,7 +792,8 @@ public static class GrandCampaignEngine
             WorldOrderTitle = nextOrder,
             CustomOrderOverride = customOrder,
             Chronicle = nextChronicle,
-            PendingDecision = null
+            PendingDecision = null,
+            AppliedDecisionChoices = nextChoices.Order(StringComparer.Ordinal).ToArray()
         };
         return (nextState, choice);
     }

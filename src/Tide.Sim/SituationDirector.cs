@@ -23,7 +23,9 @@ public enum ActionTarget
     Theater,
     Vision,
     Grand,
-    Epilogue
+    Epilogue,
+    WorldRegion,
+    WorldDeploy
 }
 
 public sealed record StrategicAlert(
@@ -248,6 +250,8 @@ public static class SituationDirector
                 "检视线路", ActionTarget.MapRoute, closedId));
         }
 
+        AppendWorldMapAlerts(session.WorldMap, alerts);
+
         if (alerts.Count == 0 && !w.Complete)
         {
             alerts.Add(new("alt_steady", AlertSeverity.Info,
@@ -338,6 +342,17 @@ public static class SituationDirector
                 "看外交司", ActionTarget.Diplomacy));
         }
 
+        AppendWorldMapAlerts(session.WorldMap, alerts);
+
+        if (gc.ActiveProjects is { Length: > 0 } projs && alerts.Count < 3)
+        {
+            var p0 = projs[0];
+            alerts.Add(new("gc_proj", AlertSeverity.Info,
+                $"国家工程施工：{p0.Name} ({p0.ProgressPct}%)",
+                $"距竣工尚余 {p0.DaysRemaining} 日（当前在建 {projs.Length}/{NationalProjectCatalog.MaxConcurrentProjects} 项）。",
+                "看工程队", ActionTarget.Grand));
+        }
+
         if (alerts.Count == 0)
         {
             alerts.Add(new("gc_flow", AlertSeverity.Info,
@@ -351,8 +366,68 @@ public static class SituationDirector
             actLabel, chapterTitle, directive,
             gc.Day + daysLeft, sandbox ? "无限期" : "1949终章", daysLeft,
             [fuelGoal, subGoal],
-            alerts.Take(3).ToArray(),
+            alerts.OrderByDescending(a => a.Severity).Take(3).ToArray(),
             gc.PendingDecision?.AdvisorIndex ?? 0,
             gc.PendingDecision?.AdvisorAdvice ?? "统筹十四年全局：每一次外事公开与基建选择都会在后半叶显现回响。");
+    }
+
+    private static void AppendWorldMapAlerts(WorldMapState? wm, List<StrategicAlert> alerts)
+    {
+        if (wm == null) return;
+        var atlas = WorldAtlas.Default;
+
+        // 1. Enemy counter-attack in progress -> critical deploy reinforcement alert
+        var counterOp = WorldMapEngine.GetActiveOperations(wm).FirstOrDefault(o => !o.IsPlayerAttack);
+        if (counterOp != null)
+        {
+            var reg = atlas.Region(counterOp.TargetRegionId);
+            var atk = atlas.Nation(counterOp.AttackerCode);
+            int gar = WorldMapEngine.GarrisonPower(atlas, wm, reg.Id);
+            int enemyPow = wm.NationStrength.GetValueOrDefault(atk.Code, atk.MilitaryPower);
+            alerts.Add(new($"wm_ca_{reg.Id}", AlertSeverity.Critical,
+                $"{atk.Name}反扑{reg.Name}（剩 {counterOp.DaysRemaining} 日）",
+                $"驻防 {gar} 对敌 {enemyPow} · 立即调派空闲编队增援防区！",
+                "调防增援", ActionTarget.WorldDeploy, reg.Id));
+        }
+
+        // 2. Coalition 3-day intervention warning -> critical diplomacy/frontline alert
+        if (wm.InterventionDays is { Count: > 0 } notices)
+        {
+            var first = notices.OrderBy(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).First();
+            var nat = atlas.FindNation(first.Key);
+            var capReg = atlas.Regions.FirstOrDefault(r => r.OwnerCode == first.Key)?.Id ?? "CHN_EAST";
+            int daysLeft = Math.Max(0, first.Value - wm.CurrentDay);
+            alerts.Add(new($"wm_int_{first.Key}", AlertSeverity.Critical,
+                $"{nat?.Name ?? first.Key}发出参战警告（剩 {daysLeft} 日）",
+                $"最早第 {first.Value} 日加入战争；停战或将紧张度压至 70 以下可解除。",
+                "查看危局", ActionTarget.WorldRegion, capReg));
+        }
+
+        // 3. Player offensive suffering supply delay -> critical supply alert
+        var delayedOp = WorldMapEngine.GetPlayerActiveOperations(wm).FirstOrDefault(o => o.SupplyDelayDays > 0);
+        if (delayedOp != null)
+        {
+            var reg = atlas.Region(delayedOp.TargetRegionId);
+            alerts.Add(new($"wm_sup_{reg.Id}", AlertSeverity.Critical,
+                $"{reg.Name}攻势断供（{delayedOp.SupplyDelayDays}/{WorldMapEngine.SupplyDelayLimit} 日）",
+                "燃油或工业品不足导致推进暂停，连续 3 日断供部队将撤回。",
+                "检视前线", ActionTarget.WorldRegion, reg.Id));
+        }
+
+        // 4. Encircled CHN-controlled province -> warning alert
+        foreach (var r in atlas.Regions)
+        {
+            if (r.OwnerCode == WorldMapEngine.PlayerNationCode) continue;
+            if (WorldMapEngine.GetRegionController(atlas, wm, r.Id) != WorldMapEngine.PlayerNationCode) continue;
+            var sup = WorldMapEngine.ComputeSupplyStatus(atlas, wm, r.Id);
+            if (sup.IsEncircled)
+            {
+                alerts.Add(new($"wm_enc_{r.Id}", AlertSeverity.Warning,
+                    $"{r.Name}孤立断供（驻防 -35%）",
+                    "该占领区与本土及沿海港口失去陆海连接，请尽快打通补给廊道。",
+                    "定位战区", ActionTarget.WorldRegion, r.Id));
+                break;
+            }
+        }
     }
 }

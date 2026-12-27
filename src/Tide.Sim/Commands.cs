@@ -33,7 +33,12 @@ public enum CommandKind
     LaunchGrandProject,
     WorldMapAction,
     StartNationalProject,
-    DeployFormation
+    DeployFormation,
+    StartRegionBuild,
+    CancelRegionBuild,
+    SetNationalLaw,
+    EquipPolicyCard,
+    StartNationalFocus
 }
 
 public enum ReceiptStatus
@@ -93,7 +98,14 @@ public sealed record CommandPayload(
     string? TargetNationCode = null,
     string? TargetRegionId = null,
     string? ProjectId = null,
-    string? FormationId = null);
+    string? FormationId = null,
+    RegionBuildingKind? BuildingKind = null,
+    string? BuildId = null,
+    EconomyLawKind? EconomyLaw = null,
+    TradeLawKind? TradeLaw = null,
+    ConscriptionLawKind? ConscriptionLaw = null,
+    string? PolicyCardId = null,
+    string? NationalFocusId = null);
 
 public sealed record CommandEnvelope(
     RequestId RequestId,
@@ -180,6 +192,21 @@ public sealed record CommandEnvelope(
 
     public static CommandEnvelope RedeployFormation(RequestId id, string formationId, string targetRegionId, string? note = null) =>
         new(id, CommandKind.DeployFormation, new(FormationId: formationId, TargetRegionId: targetRegionId), note);
+
+    public static CommandEnvelope StartRegionBuild(RequestId id, string targetRegionId, RegionBuildingKind kind, string? note = null) =>
+        new(id, CommandKind.StartRegionBuild, new(TargetRegionId: targetRegionId, BuildingKind: kind), note);
+
+    public static CommandEnvelope CancelRegionBuild(RequestId id, string buildId, string? note = null) =>
+        new(id, CommandKind.CancelRegionBuild, new(BuildId: buildId), note);
+
+    public static CommandEnvelope SetLaw(RequestId id, EconomyLawKind? eco = null, TradeLawKind? trade = null, ConscriptionLawKind? con = null, string? note = null) =>
+        new(id, CommandKind.SetNationalLaw, new(EconomyLaw: eco, TradeLaw: trade, ConscriptionLaw: con), note);
+
+    public static CommandEnvelope EquipCard(RequestId id, string cardId, string? note = null) =>
+        new(id, CommandKind.EquipPolicyCard, new(PolicyCardId: cardId), note);
+
+    public static CommandEnvelope StartFocus(RequestId id, string focusId, string? note = null) =>
+        new(id, CommandKind.StartNationalFocus, new(NationalFocusId: focusId), note);
 }
 
 public sealed record CommandReceipt(

@@ -225,7 +225,10 @@ public sealed class CampaignSession
         if ((World.Complete || InContinuation) && envelope.Kind is not (CommandKind.EnterGrandCampaign or CommandKind.StepGrandCampaign
             or CommandKind.ResolveGrandDecision or CommandKind.LaunchGrandProject or CommandKind.WorldMapAction
             or CommandKind.SetStrategyVision or CommandKind.SetTheaterOrder or CommandKind.SetMilitaryOrder
-            or CommandKind.SetGovernanceOrder or CommandKind.StartNationalProject or CommandKind.DeployFormation))
+            or CommandKind.SetGovernanceOrder or CommandKind.StartNationalProject or CommandKind.DeployFormation
+            or CommandKind.ScheduleDisclosure or CommandKind.CancelDisclosure
+            or CommandKind.StartRegionBuild or CommandKind.CancelRegionBuild
+            or CommandKind.SetNationalLaw or CommandKind.EquipPolicyCard or CommandKind.StartNationalFocus))
         {
             return new CommandReceipt(
                 envelope.RequestId,
@@ -528,6 +531,36 @@ public sealed class CampaignSession
         return Submit(CommandEnvelope.RedeployFormation(NextRequestId(issuer), formationId, targetRegionId), CurrentRevision);
     }
 
+    public CommandReceipt StartRegionBuild(WorldAtlas atlas, string targetRegionId, RegionBuildingKind kind, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.StartRegionBuild(NextRequestId(issuer), targetRegionId, kind), CurrentRevision);
+    }
+
+    public CommandReceipt CancelRegionBuild(WorldAtlas atlas, string buildId, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.CancelRegionBuild(NextRequestId(issuer), buildId), CurrentRevision);
+    }
+
+    public CommandReceipt SetNationalLaw(WorldAtlas atlas, EconomyLawKind? eco = null, TradeLawKind? trade = null, ConscriptionLawKind? con = null, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.SetLaw(NextRequestId(issuer), eco, trade, con), CurrentRevision);
+    }
+
+    public CommandReceipt EquipPolicyCard(WorldAtlas atlas, string cardId, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.EquipCard(NextRequestId(issuer), cardId), CurrentRevision);
+    }
+
+    public CommandReceipt StartNationalFocus(WorldAtlas atlas, string focusId, string issuer = "player")
+    {
+        attachedAtlas = atlas;
+        return Submit(CommandEnvelope.StartFocus(NextRequestId(issuer), focusId), CurrentRevision);
+    }
+
     public void AttachWorldAtlas(WorldAtlas atlas) => attachedAtlas = atlas;
 
     private WorldMapState CurrentOrNewMap(WorldAtlas atlas) =>
@@ -700,8 +733,10 @@ public sealed class CampaignSession
             case CommandKind.ScheduleDisclosure:
                 if (p.Disclosure is not { } disc || string.IsNullOrWhiteSpace(disc.Id) || disc.Content == DisclosureContent.None)
                     return (false, RejectReason.InvalidParameter, "公开计划参数不完整。");
-                if (disc.Day < Math.Max(1, World.Day) || disc.Day > Scenario.Duration)
-                    return (false, RejectReason.WindowClosed, $"公开日期第 {disc.Day} 日已过或超出本季范围。");
+                int curDiscDay = InContinuation ? StrategicDay : World.Day;
+                int maxDiscDay = InContinuation ? StrategicDay + 365 : Scenario.Duration;
+                if (disc.Day < Math.Max(1, curDiscDay) || disc.Day > maxDiscDay)
+                    return (false, RejectReason.WindowClosed, $"公开日期第 {disc.Day} 日已过或超出当前排程范围。");
                 if (!disc.IsWorld && (disc.Audience == null || disc.Audience.Length == 0))
                     return (false, RejectReason.InvalidParameter, "定向公开至少需指定一个目标国家。");
                 var validCodes = DiplomacyEngine.Powers.Select(x => x.Code).ToHashSet(StringComparer.Ordinal);
@@ -709,9 +744,16 @@ public sealed class CampaignSession
                     return (false, RejectReason.InvalidParameter, "公开受众包含未知国家代码。");
                 if (disclosures.Any(x => x.Id == disc.Id))
                     return (false, RejectReason.InvalidParameter, $"已存在同编号公开计划 {disc.Id}。");
-                disclosures.Add(disc);
+                var storedDisc = disc;
                 if (WorldMap != null)
-                    WorldMap = WorldMapEngine.ApplyDisclosureSync(attachedAtlas ?? WorldAtlas.Default, WorldMap, disc);
+                {
+                    var (syncedWm, discDelta) = WorldMapEngine.ApplyDisclosureSyncWithDelta(attachedAtlas ?? WorldAtlas.Default, WorldMap, disc);
+                    WorldMap = syncedWm;
+                    storedDisc = disc with { AppliedWorldDelta = discDelta };
+                }
+                disclosures.Add(storedDisc);
+                if (GrandCampaign is { Active: true } gcDisc && InContinuation)
+                    GrandCampaign = GrandCampaignEngine.ApplyDisclosureEffect(gcDisc, disc);
                 string audText = disc.IsWorld ? "全球 7 国" : string.Join("、", disc.Audience!.Select(c => DiplomacyEngine.Profile(c).Name));
                 return (true, RejectReason.None, $"已排入公开计划（第 {disc.Day} 日）：{DiplomacyEngine.ContentLabel(disc.Content)} / {DiplomacyEngine.StanceLabel(disc.Stance)} → {audText}");
 
@@ -721,10 +763,13 @@ public sealed class CampaignSession
                 var existingDisc = disclosures.FirstOrDefault(x => x.Id == p.DisclosureId);
                 if (existingDisc == null)
                     return (false, RejectReason.NotFound, $"未找到公开计划 {p.DisclosureId}。");
-                if (World.Day >= existingDisc.Day)
+                int nowCancelDay = InContinuation ? StrategicDay : World.Day;
+                if (nowCancelDay >= existingDisc.Day)
                     return (false, RejectReason.WindowClosed, $"公开计划《{existingDisc.Title}》已于第 {existingDisc.Day} 日执行，无法撤回。");
                 disclosures.Remove(existingDisc);
-                return (true, RejectReason.None, $"已撤回尚未执行的公开计划《{existingDisc.Title}》。");
+                if (WorldMap != null)
+                    WorldMap = WorldMapEngine.RevertDisclosureSync(attachedAtlas ?? WorldAtlas.Default, WorldMap, existingDisc);
+                return (true, RejectReason.None, $"已撤回尚未执行的公开计划《{existingDisc.Title}》（并回退预告外事影响）。");
 
             case CommandKind.SetMilitaryOrder:
                 if (p.MilitaryDirective is not { } mDir)
@@ -787,6 +832,9 @@ public sealed class CampaignSession
                 {
                     var (nextState, applied) = GrandCampaignEngine.ResolveDecision(GrandCampaign, p.GrandChoiceId);
                     GrandCampaign = nextState;
+                    // Propagate diplomatic & coalition de-escalation / escalation to WorldMap!
+                    if (WorldMap != null)
+                        WorldMap = WorldMapEngine.ApplyGrandDecisionSync(attachedAtlas ?? WorldAtlas.Default, WorldMap, applied);
                     // Propagate blockade toggle directly into East Asia 15-zone TheaterDirective!
                     if (applied.EnableEastSeaBlockade)
                     {
@@ -858,6 +906,75 @@ public sealed class CampaignSession
                 WorldMap = fAct.State;
                 lastAction = fAct;
                 return (true, RejectReason.None, fAct.Message);
+
+            case CommandKind.StartRegionBuild:
+                if (string.IsNullOrWhiteSpace(p.TargetRegionId) || p.BuildingKind is not RegionBuildingKind bKind)
+                    return (false, RejectReason.InvalidParameter, "缺少政区建设参数。");
+                var bAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var bState = CurrentOrNewMap(bAtlas);
+                var bAvail = AvailableWorldSupply;
+                var (bOk, bNext, bCost, bMsg) = RegionDevelopmentEngine.TryStartBuild(
+                    bAtlas, bState, StrategicDay, p.TargetRegionId, bKind, bAvail);
+                if (!bOk) return (false, RejectReason.InsufficientResource, bMsg);
+                if (InContinuation && GrandCampaign is { Active: true } gcBld)
+                {
+                    if (gcBld.Goods < bCost.Goods || gcBld.Fuel < bCost.Fuel)
+                        return (false, RejectReason.InsufficientResource, "大战略库存不足以支付建设费用。");
+                    GrandCampaign = gcBld with { Goods = gcBld.Goods - bCost.Goods, Fuel = gcBld.Fuel - bCost.Fuel };
+                }
+                else
+                {
+                    if (!World.SpendDevelopmentResources(bCost.Goods, bCost.Fuel))
+                        return (false, RejectReason.InsufficientResource, "国内库存不足以支付建设费用。");
+                }
+                WorldMap = bNext;
+                return (true, RejectReason.None, bMsg);
+
+            case CommandKind.CancelRegionBuild:
+                if (string.IsNullOrWhiteSpace(p.BuildId))
+                    return (false, RejectReason.InvalidParameter, "缺少待中止的工程编号。");
+                var cbAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var cbState = CurrentOrNewMap(cbAtlas);
+                var (cbOk, cbNext, cbRefund, cbMsg) = RegionDevelopmentEngine.TryCancelBuild(
+                    cbAtlas, cbState, StrategicDay, p.BuildId);
+                if (!cbOk) return (false, RejectReason.NotFound, cbMsg);
+                if (InContinuation && GrandCampaign is { Active: true } gcCb)
+                    GrandCampaign = gcCb with { Goods = Math.Min(50000, gcCb.Goods + cbRefund) };
+                else
+                    World.RefundDevelopmentGoods(cbRefund);
+                WorldMap = cbNext;
+                return (true, RejectReason.None, cbMsg);
+
+            case CommandKind.SetNationalLaw:
+                var lawAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var lawState = CurrentOrNewMap(lawAtlas);
+                var (lawOk, lawNext, lawMsg) = NationalPolicyEngine.TrySetLaw(
+                    lawState, StrategicDay, p.EconomyLaw, p.TradeLaw, p.ConscriptionLaw);
+                if (!lawOk) return (false, RejectReason.InsufficientResource, lawMsg);
+                WorldMap = lawNext;
+                return (true, RejectReason.None, lawMsg);
+
+            case CommandKind.EquipPolicyCard:
+                if (string.IsNullOrWhiteSpace(p.PolicyCardId))
+                    return (false, RejectReason.InvalidParameter, "缺少政策卡编号。");
+                var cardAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var cardState = CurrentOrNewMap(cardAtlas);
+                var (cardOk, cardNext, cardMsg) = NationalPolicyEngine.TryEquipCard(
+                    cardState, StrategicDay, p.PolicyCardId);
+                if (!cardOk) return (false, RejectReason.InsufficientResource, cardMsg);
+                WorldMap = cardNext;
+                return (true, RejectReason.None, cardMsg);
+
+            case CommandKind.StartNationalFocus:
+                if (string.IsNullOrWhiteSpace(p.NationalFocusId))
+                    return (false, RejectReason.InvalidParameter, "缺少国策编号。");
+                var focAtlas = attachedAtlas ?? WorldAtlas.Default;
+                var focState = CurrentOrNewMap(focAtlas);
+                var (focOk, focNext, focMsg) = NationalPolicyEngine.TryStartFocus(
+                    focState, StrategicDay, p.NationalFocusId);
+                if (!focOk) return (false, RejectReason.InvalidParameter, focMsg);
+                WorldMap = focNext;
+                return (true, RejectReason.None, focMsg);
 
             default:
                 return (false, RejectReason.InvalidParameter, $"不支持的指令类型 {envelope.Kind}");

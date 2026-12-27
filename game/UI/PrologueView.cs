@@ -231,6 +231,17 @@ public sealed partial class PrologueView : Control
         }
     }
 
+    public override void _Input(InputEvent ev)
+    {
+        if (!Visible) return;
+        if (ev is InputEventKey { Pressed: true, Echo: false } key
+            && key.Keycode is Key.Space or Key.Enter or Key.KpEnter or Key.Right)
+        {
+            OnNextClicked();
+            GetViewport().SetInputAsHandled();
+        }
+    }
+
     public override void _Process(double delta)
     {
         if (!Visible || typingDone) return;

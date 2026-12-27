@@ -61,6 +61,23 @@ public sealed partial class Campaign
         return true;
     }
 
+    internal bool SpendDevelopmentResources(int goods, int fuel)
+    {
+        if (goods < 0 || fuel < 0) return false;
+        if (Factory.Available(Cargo.Goods) < goods || Port.Available(Cargo.Fuel) < fuel) return false;
+        if (goods > 0) Factory.Move(Cargo.Goods, -goods);
+        if (fuel > 0) Port.Move(Cargo.Fuel, -fuel);
+        return true;
+    }
+
+    internal int RefundDevelopmentGoods(int goods)
+    {
+        if (goods <= 0) return 0;
+        int actual = Math.Min(goods, Factory.Space(Cargo.Goods));
+        if (actual > 0) Factory.Move(Cargo.Goods, actual);
+        return actual;
+    }
+
     public DayReport Step(DayPolicy? policy = null) => Step(policy, null);
 
     internal DayReport Step(DayPolicy? policy, Action? settleOperations, WorldMapState? map = null)
@@ -75,8 +92,77 @@ public sealed partial class Campaign
         Day++;
         entries.Add(new(Phase.Morning,"CN",$"第 {Day} 日"));
         Orders(map);
-        var supply = Produce(policy);
-        var demand = R.Refining + Scenario.NetBudget(Day,supply.Electric);
+        var devBonus = map != null ? RegionDevelopmentEngine.EvaluateNationalBonus(WorldAtlas.Default, map) : default;
+        var polMods = map != null ? NationalPolicyEngine.EvaluateModifiers(map) : default;
+        var supply = Produce(policy, devBonus.PowerMwBonus + polMods.PowerMwBonus);
+        if (devBonus.HasAny)
+        {
+            if (devBonus.DailyFuel > 0)
+            {
+                int addF = Math.Min(devBonus.DailyFuel, Port.Space(Cargo.Fuel));
+                if (addF > 0) Move(Phase.Production, Port, Cargo.Fuel, addF, "本土能源开发", "DEV");
+            }
+            if (devBonus.DailyGoods > 0)
+            {
+                int addG = Math.Min(devBonus.DailyGoods, Factory.Space(Cargo.Goods));
+                if (addG > 0) Move(Phase.Production, Factory, Cargo.Goods, addG, "本土工业园区", "DEV");
+            }
+            if (devBonus.DailyGrain > 0)
+            {
+                int addGr = Math.Min(devBonus.DailyGrain, Farm.Space(Cargo.Grain));
+                if (addGr > 0) Move(Phase.Production, Farm, Cargo.Grain, addGr, "现代农垦增产", "DEV");
+            }
+        }
+        if (polMods.HasAnyEffect)
+        {
+            if (polMods.DailyFuelBonus > 0)
+            {
+                int addF = Math.Min(polMods.DailyFuelBonus, Port.Space(Cargo.Fuel));
+                if (addF > 0) Move(Phase.Production, Port, Cargo.Fuel, addF, "国策能源增益", "POL");
+            }
+            else if (polMods.DailyFuelBonus < 0)
+            {
+                Consume(Port, Cargo.Fuel, -polMods.DailyFuelBonus, "战备动员用油");
+            }
+            if (polMods.DailyGoodsDelta > 0)
+            {
+                int addG = Math.Min(polMods.DailyGoodsDelta, Factory.Space(Cargo.Goods));
+                if (addG > 0) Move(Phase.Production, Factory, Cargo.Goods, addG, "国家法案增产", "POL");
+            }
+            else if (polMods.DailyGoodsDelta < 0)
+            {
+                Consume(Factory, Cargo.Goods, -polMods.DailyGoodsDelta, "动员军需留存");
+            }
+            if (polMods.DailyGrainBonus > 0)
+            {
+                int addGr = Math.Min(polMods.DailyGrainBonus, Farm.Space(Cargo.Grain));
+                if (addGr > 0) Move(Phase.Production, Farm, Cargo.Grain, addGr, "保供政策增粮", "POL");
+            }
+        }
+        if (map != null)
+        {
+            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(WorldAtlas.Default, map);
+            if (tradeFlow.ActiveDealCount > 0)
+            {
+                bool canPayBarter = tradeFlow.GoodsOut == 0 || Factory.Available(Cargo.Goods) >= tradeFlow.GoodsOut;
+                if (canPayBarter)
+                {
+                    if (tradeFlow.GoodsOut > 0)
+                        Move(Phase.Consumption, Factory, Cargo.Goods, -tradeFlow.GoodsOut, "对外易货出口", "TRD");
+                    if (tradeFlow.FuelIn > 0)
+                    {
+                        int addF = Math.Min(tradeFlow.FuelIn, Port.Space(Cargo.Fuel));
+                        if (addF > 0) Move(Phase.Arrival, Port, Cargo.Fuel, addF, "双边石油商路", "TRD");
+                    }
+                    if (tradeFlow.GrainIn > 0)
+                    {
+                        int addGr = Math.Min(tradeFlow.GrainIn, Farm.Space(Cargo.Grain));
+                        if (addGr > 0) Move(Phase.Arrival, Farm, Cargo.Grain, addGr, "双边粮贸进口", "TRD");
+                    }
+                }
+            }
+        }
+        var demand = Math.Max(10, R.Refining + Scenario.NetBudget(Day,supply.Electric) - polMods.DailyFuelSaving);
         var grainGap = 0;
         foreach(var site in Scenario.Nodes.Where(n=>n.Ration>0))
             grainGap += Consume(warehouses[site.Id],Cargo.Grain,site.Ration,"居民口粮");
@@ -108,6 +194,8 @@ public sealed partial class Campaign
             -3m*supply.CivilGap/R.CivilPower -2m*fuelGap/demand;
         if(Day==R.SowDay) delta-=8m*(R.FarmDemand-planted)/R.FarmDemand;
         if(Day==R.RescueDay+2 && rescue) delta+=2;
+        if(devBonus.DailySatisfactionPermille > 0) delta += devBonus.DailySatisfactionPermille / 100m;
+        if(polMods.DailySatisfactionPermille != 0) delta += polMods.DailySatisfactionPermille / 100m;
         satisfaction = Math.Round(Math.Clamp(satisfaction+delta,0m,100m),2,MidpointRounding.AwayFromZero);
         entries.Add(new(Phase.Summary,"CN",supplied?"基础供应足额":"基础供应短缺"));
         return Latest = new DayReport(Day,Date,Stocks,transit.ToArray(),entries.ToArray(),
@@ -189,9 +277,9 @@ public sealed partial class Campaign
     }
 
     private record Supply(int CivilGap,int Margin,int Fuel,int Goods,bool Electric);
-    private Supply Produce(DayPolicy policy)
+    private Supply Produce(DayPolicy policy, int powerBonus = 0)
     {
-        int power=policy.Power??R.Power, remaining=power;
+        int power=(policy.Power??R.Power)+powerBonus, remaining=power;
         int Draw(int requested)
         {
             var used=Math.Min(remaining,requested);

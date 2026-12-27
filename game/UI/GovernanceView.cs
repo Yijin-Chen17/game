@@ -176,7 +176,7 @@ public sealed partial class GovernanceView : Panel
 
     private void CommitDirective()
     {
-        if (session == null || session.World.Complete) return;
+        if (session == null || (session.World.Complete && session.GrandCampaign is not { Active: true })) return;
         DirectiveCommitted?.Invoke(BuildDraft());
     }
 
@@ -210,7 +210,8 @@ public sealed partial class GovernanceView : Panel
         briefingLabel.Text = snap.CombinedBriefing;
 
         bool changed = draft != session.GovernanceDirective;
-        btnCommit.Disabled = session.World.Complete;
+        bool locked = session.World.Complete && session.GrandCampaign is not { Active: true };
+        btnCommit.Disabled = locked;
         btnCommit.Text = changed ? "签发工业与民生治理预案" : "与当前生效治理预案一致";
         statusLabel.Text = $"当前生效：{IndustrySocietyEngine.ResolveSupplyPreset(session.GovernanceDirective.SupplyPresetId).Name} · 预算 {session.GovernanceDirective.EffectiveCity.Budget:N0}";
     }

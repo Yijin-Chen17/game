@@ -205,11 +205,52 @@ public sealed partial class EventModal : Control
     {
         if (ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } && !bodyDone)
         {
-            bodyReveal = fullBody.Length;
-            bodyDone = true;
-            bodyLabel.Text = fullBody;
+            RevealAllBody();
             AcceptEvent();
         }
+    }
+
+    public override void _Input(InputEvent ev)
+    {
+        if (!Visible || current == null) return;
+        if (ev is not InputEventKey { Pressed: true, Echo: false } key) return;
+
+        if (key.Keycode is >= Key.Key1 and <= Key.Key9)
+        {
+            int idx = (int)key.Keycode - (int)Key.Key1;
+            if (idx < current.Options.Length && current.Options[idx].Enabled)
+            {
+                RevealAllBody();
+                SelectOption(idx);
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
+
+        if (key.Keycode is Key.Enter or Key.KpEnter or Key.Space)
+        {
+            if (!bodyDone)
+            {
+                RevealAllBody();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (!confirmBtn.Disabled && selectedIndex >= 0 && selectedIndex < current.Options.Length)
+            {
+                var chosen = current;
+                var opt = chosen.Options[selectedIndex];
+                HideModal();
+                OptionConfirmed?.Invoke(chosen, opt);
+                GetViewport().SetInputAsHandled();
+            }
+        }
+    }
+
+    private void RevealAllBody()
+    {
+        bodyReveal = fullBody.Length;
+        bodyDone = true;
+        bodyLabel.Text = fullBody;
     }
 
     public override void _Process(double delta)
@@ -270,7 +311,7 @@ public sealed partial class EventModal : Control
             radioDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("1f5d54"), new Color("1f5d54"), 5, 0));
             btn.AddChild(radioDot);
 
-            string titleText = opt.Enabled ? opt.Title : $"{opt.Title}  [不可执行]";
+            string titleText = opt.Enabled ? $"[{i + 1}]  {opt.Title}" : $"[{i + 1}]  {opt.Title}  [不可执行]";
             ThemeTokens.MakeLabel(btn, titleText, 48, 9, 554, 24, 15,
                 opt.Enabled ? ThemeTokens.PaperInk : ThemeTokens.Vermilion, font);
             string subText = opt.Enabled ? opt.Summary : $"限制原因：{opt.DisabledReason}";
@@ -305,7 +346,7 @@ public sealed partial class EventModal : Control
         {
             var opt = current.Options[selectedIndex];
             previewLabel.Text = opt.PreviewText;
-            confirmBtn.Text = $"{opt.ActionVerb}  →";
+            confirmBtn.Text = $"{opt.ActionVerb} (Enter) →";
             confirmBtn.Disabled = false;
         }
         else
