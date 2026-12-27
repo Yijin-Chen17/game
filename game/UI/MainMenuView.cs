@@ -238,7 +238,8 @@ public sealed partial class MainMenuView : Control
         AddChild(new TextureRect
         {
             Texture = portArtTex, Size = new(1600,900), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered, Modulate = new Color("788885")
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered, Modulate = new Color("788885"),
+            MouseFilter = MouseFilterEnum.Ignore
         });
         var veil = new GradientTexture2D
         {
@@ -249,15 +250,15 @@ public sealed partial class MainMenuView : Control
                 Colors = [new("061317fc"),new("0b1b20ed"),new("091e22a8"),new("141e21a8")]
             }
         };
-        AddChild(new TextureRect { Texture = veil, Size = new(1600,900) });
+        AddChild(new TextureRect { Texture = veil, Size = new(1600,900), MouseFilter = MouseFilterEnum.Ignore });
         foreach (int y in new[] { 34, 865 })
-            AddChild(new ColorRect { Position = new(55,y), Size = new(1490,1), Color = ThemeTokens.BrassLine });
-        AddChild(new SunCrestBadge { Position = new(78,80), Size = new(62,62) });
+            AddChild(new ColorRect { Position = new(55,y), Size = new(1490,1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
+        AddChild(new SunCrestBadge { Position = new(78,80), Size = new(62,62), MouseFilter = MouseFilterEnum.Ignore });
         ThemeTokens.MakeLabel(this, "T I D E     /     1 9 3 6", 157,90,300,40,19,ThemeTokens.Gold,font);
         ThemeTokens.MakeLabel(this, "潮 汐", 76,136,390,124,88,ThemeTokens.PaperLight,font);
         ThemeTokens.MakeLabel(this, "1 9 3 6", 310,178,180,66,35,ThemeTokens.Gold,font);
         modeBadgeLabel = ThemeTokens.MakeLabel(this, "", 84,284,340,30,16,ThemeTokens.Brass,font);
-        AddChild(new ColorRect { Position = new(182,300), Size = new(228,1), Color = ThemeTokens.BrassLine });
+        AddChild(new ColorRect { Position = new(182,300), Size = new(228,1), Color = ThemeTokens.BrassLine, MouseFilter = MouseFilterEnum.Ignore });
         navContainer = new VBoxContainer { Position = new(82,331), Size = new(354,490) };
         navContainer.AddThemeConstantOverride("separation", 7);
         AddChild(navContainer);

@@ -92,7 +92,7 @@ public sealed partial class FeedbackOverlay : Control
 
     public void SpawnKpiDelta(int kpiIndex, string text, Color color)
     {
-        float x = 188 + kpiIndex * 176 + 88;
+        float x = 188 + kpiIndex * 170 + 81;
         float y = 42;
         var lbl = new Label
         {

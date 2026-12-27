@@ -102,6 +102,7 @@ public partial class Main : Control
     private IconGlyph playGlyph = null!;
 
     // Milestone alert strip
+    private Control milestoneStrip = null!;
     private readonly List<(int Day, string ShortName, Button Btn, Label Sub)> milestonePills = [];
 
     // Left rail
@@ -243,6 +244,7 @@ public partial class Main : Control
             var args = OS.GetCmdlineUserArgs();
             if (args.Any(a => a.StartsWith("--capture", StringComparison.Ordinal))) worldMapMode = false;
             if (args.Contains("--smoke")) Smoke();
+            else if (args.Contains("--audit-ui")) AuditUiButtons();
             else if (args.Contains("--capture-prologue")) CapturePrologue();
             else if (args.Contains("--capture-cabinet-lore")) CaptureCabinetLore();
             else if (args.Contains("--capture-grand-epilogue")) CaptureGrandEpilogue();
@@ -343,14 +345,34 @@ public partial class Main : Control
         };
         AddChild(worldMapCanvas);
 
-        // Layer 1: Floating UI Chrome
-        BuildTopBar();
+        // Layer 1: Milestone Strip & Mission Card (dimmed behind wide bureaus/cabinet overlays)
         BuildMilestoneStrip();
+
+        objectiveHud = new ObjectiveHudWidget(font);
+        objectiveHud.AlertClicked += OnObjectiveAlertClicked;
+        AddChild(objectiveHud);
+
+        // Layer 1b: Subtle dimmed backdrop behind wide S6/S7/Cabinet/Guide overlays.
+        // Placed BEFORE TopBar/LeftRail/BottomDock and all Layer 2/3 panels so Godot 4 hit-testing
+        // matches ZIndex (28 < 30 < 34–90): keeps map dimmed while keeping HUD chrome & drawers clickable!
+        bureauBackdrop = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new(1600, 900),
+            Color = new Color("03121696"),
+            Visible = false,
+            ZIndex = 28,
+            MouseFilter = MouseFilterEnum.Stop
+        };
+        AddChild(bureauBackdrop);
+
+        // Layer 1c: Persistent Interactive HUD Chrome (ZIndex 30 — stays bright & clickable with bureaus open)
+        BuildTopBar();
         BuildLeftRail();
         BuildRightInspector();
         BuildBottomDock();
 
-        // Layer 2: Workbenches & Drawers
+        // Layer 2: Workbenches & Drawers (ZIndex 34–35)
         BuildDispatchWorkbench();
         cabinetView = new CabinetView(font, cabinetPortraits);
         cabinetView.OpenDispatchRequested += () => SetDrawer(DrawerMode.Dispatch);
@@ -417,17 +439,43 @@ public partial class Main : Control
         AddChild(modManagerView);
         BuildArchiveDrawer();
         BuildPresetsPopover();
+
+        // Layer 2b: Unified 6-Bureau top navigation bar (ZIndex 40, above all bureau panels)
+        bureauNavBar = new BureauNavBar(font);
+        bureauNavBar.BureauSelected += NavigateFromGuide;
+        bureauNavBar.CloseAllRequested += () => SetDrawer(DrawerMode.None);
+        AddChild(bureauNavBar);
+
+        // Layer 2c: Popovers, Guide & Search (ZIndex 45–50)
         BuildDateJumpPopover();
         BuildContextMenu();
+
+        playtestGuideView = new PlaytestGuideView(font, cabinetPortraits);
+        playtestGuideView.NavigateRequested += NavigateFromGuide;
+        playtestGuideView.CloseRequested += () => { playtestGuideView.Visible = false; Refresh(); };
+        AddChild(playtestGuideView);
 
         searchOverlay = new SearchOverlay(font);
         AddChild(searchOverlay);
 
+        // Layer 3: Modals (ZIndex 55–60)
         eventModal = new EventModal(font, portArt, train, cabinetPortraits);
         eventModal.OptionConfirmed += OnEventOptionConfirmed;
         eventModal.Deferred += ev => SetFeedback($"已暂缓回复《{ev.Title}》，随时可点左侧「来电」继续处理。", false);
         eventModal.OpenWorkbenchRequested += () => { sheetTab = DispatchSheetTab.Timetable; SetDrawer(DrawerMode.Dispatch); };
         AddChild(eventModal);
+
+        epilogueView = new EpilogueView(font, cabinetPortraits);
+        epilogueView.RetryBranchRequested += (cpDay, lbl) => ForkFromCheckpoint(cpDay, lbl);
+        epilogueView.ContinueGrandCampaignRequested += OpenGrandCampaign;
+        epilogueView.SaveEpilogueRequested += QuickSave;
+        epilogueView.RestartRequested += () => { Restart(planIndex); MaybeOpenPendingEvent(); };
+        AddChild(epilogueView);
+
+        grandEpilogueModal = new GrandEpilogueModal(font, cabinetPortraits);
+        grandEpilogueModal.SaveRequested += QuickSave;
+        grandEpilogueModal.EnterSandboxRequested += OnGrandEnableSandbox;
+        AddChild(grandEpilogueModal);
 
         worldWarReportModal = new WorldWarReportModal(font);
         worldWarReportModal.FocusRegionRequested += regionId =>
@@ -441,73 +489,14 @@ public partial class Main : Control
         worldWarReportModal.Closed += ShowNextWorldReport;
         AddChild(worldWarReportModal);
 
-        epilogueView = new EpilogueView(font, cabinetPortraits);
-        epilogueView.RetryBranchRequested += (cpDay, lbl) => ForkFromCheckpoint(cpDay, lbl);
-        epilogueView.ContinueGrandCampaignRequested += OpenGrandCampaign;
-        epilogueView.SaveEpilogueRequested += QuickSave;
-        epilogueView.RestartRequested += () => { Restart(planIndex); MaybeOpenPendingEvent(); };
-        AddChild(epilogueView);
-
-        playtestGuideView = new PlaytestGuideView(font, cabinetPortraits);
-        playtestGuideView.NavigateRequested += NavigateFromGuide;
-        playtestGuideView.CloseRequested += () => { playtestGuideView.Visible = false; Refresh(); };
-        AddChild(playtestGuideView);
-
-        // Layer 1b: Subtle dimmed backdrop behind wide S6/S7/Cabinet overlays
-        bureauBackdrop = new ColorRect
-        {
-            Position = Vector2.Zero,
-            Size = new(1600, 900),
-            Color = new Color("03121696"),
-            Visible = false,
-            ZIndex = 28,
-            MouseFilter = MouseFilterEnum.Stop
-        };
-        AddChild(bureauBackdrop);
-
-        // Unified 6-Bureau top navigation bar
-        bureauNavBar = new BureauNavBar(font);
-        bureauNavBar.BureauSelected += NavigateFromGuide;
-        bureauNavBar.CloseAllRequested += () => SetDrawer(DrawerMode.None);
-        AddChild(bureauNavBar);
-
-        // Layer 1c: Always-visible collapsible Mission & Actionable Alert card (hidden on World Map / wide overlays)
-        objectiveHud = new ObjectiveHudWidget(font);
-        objectiveHud.AlertClicked += OnObjectiveAlertClicked;
-        AddChild(objectiveHud);
-
-        // Layer 3: Global Breakdown Tooltip Card, Interactive Tutorial, Main Menu & Feedback Layers
+        // Layer 4: Non-blocking Tooltip & KPI/Vignette Feedback Layers (MouseFilter = Ignore)
         tooltip = new TooltipCard(font);
         AddChild(tooltip);
 
-        // Layer 4: KPI Floating Deltas & Crisis Vignette Pulse (toasts handled by ActionFeedbackHub to avoid duplicates)
         feedbackOverlay = new FeedbackOverlay(font);
         AddChild(feedbackOverlay);
 
-        // Layer 5: 1936.01.01 Opening Prologue Overlay & 1949 Grand Epilogue Modal
-        grandEpilogueModal = new GrandEpilogueModal(font, cabinetPortraits);
-        grandEpilogueModal.SaveRequested += QuickSave;
-        grandEpilogueModal.EnterSandboxRequested += OnGrandEnableSandbox;
-        AddChild(grandEpilogueModal);
-
-        prologueView = new PrologueView(font, portArt, train, terrain, cabinetPortraits);
-        prologueView.Finished += () =>
-        {
-            audioManager?.Play(SfxKind.Telegraph);
-            MaybeOpenPendingEvent();
-            Refresh();
-        };
-        AddChild(prologueView);
-
-        tutorialOverlay = new TutorialOverlay(font, worldAtlas, relief);
-        tutorialOverlay.Completed += () =>
-        {
-            if (tutorialFromMenu) mainMenuView.Visible = true;
-            tutorialFromMenu = false;
-            Refresh();
-        };
-        AddChild(tutorialOverlay);
-
+        // Layer 5: Full-screen Menus, Tutorial & Opening Prologue (ordered to match ZIndex 75 -> 80 -> 90)
         mainMenuView = new MainMenuView(font, worldAtlas, relief, portArt, cabinetPortraits);
         mainMenuView.ResumeGameRequested += () =>
         {
@@ -538,6 +527,24 @@ public partial class Main : Control
         mainMenuView.QuitRequested += () => GetTree().Quit();
         AddChild(mainMenuView);
 
+        tutorialOverlay = new TutorialOverlay(font, worldAtlas, relief);
+        tutorialOverlay.Completed += () =>
+        {
+            if (tutorialFromMenu) mainMenuView.Visible = true;
+            tutorialFromMenu = false;
+            Refresh();
+        };
+        AddChild(tutorialOverlay);
+
+        prologueView = new PrologueView(font, portArt, train, terrain, cabinetPortraits);
+        prologueView.Finished += () =>
+        {
+            audioManager?.Play(SfxKind.Telegraph);
+            MaybeOpenPendingEvent();
+            Refresh();
+        };
+        AddChild(prologueView);
+
         audioManager = new AudioManager();
         AddChild(audioManager);
 
@@ -549,7 +556,7 @@ public partial class Main : Control
 
     private void BuildTopBar()
     {
-        var bar = new Panel { Position = Vector2.Zero, Size = new(1600, 62) };
+        var bar = new Panel { Position = Vector2.Zero, Size = new(1600, 62), ZIndex = 30 };
         bar.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("0a2024f5"), ThemeTokens.Brass, 0, 0, 12, new(0, 3)));
         AddChild(bar);
         // Bottom brushed brass trim
@@ -576,20 +583,20 @@ public partial class Main : Control
         for (int i = 0; i < kpis.Length; i++)
         {
             var k = kpis[i];
-            int x = 188 + i * 176;
-            var pill = new Panel { Position = new(x, 8), Size = new(168, 45), MouseFilter = MouseFilterEnum.Stop, MouseDefaultCursorShape = CursorShape.PointingHand };
+            int x = 188 + i * 170;
+            var pill = new Panel { Position = new(x, 8), Size = new(162, 45), MouseFilter = MouseFilterEnum.Stop, MouseDefaultCursorShape = CursorShape.PointingHand };
             pill.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("113036cc"), new Color("d7b06b38"), 5, 1));
             bar.AddChild(pill);
 
-            var icon = new IconGlyph(k.Icon, ThemeTokens.Gold, 20) { Position = new(10, 12) };
+            var icon = new IconGlyph(k.Icon, ThemeTokens.Gold, 20) { Position = new(9, 12) };
             pill.AddChild(icon);
-            kpiNames.Add(ThemeTokens.MakeLabel(pill, k.Name, 36, 2, 82, 16, 11, ThemeTokens.Dim, font));
-            kpiValues.Add(ThemeTokens.MakeLabel(pill, "", 36, 15, 86, 22, 18, ThemeTokens.PaperLight, font));
-            kpiDeltas.Add(ThemeTokens.MakeLabel(pill, "", 108, 2, 54, 16, 10, ThemeTokens.Mint, font, HorizontalAlignment.Right));
+            kpiNames.Add(ThemeTokens.MakeLabel(pill, k.Name, 34, 2, 78, 16, 11, ThemeTokens.Dim, font));
+            kpiValues.Add(ThemeTokens.MakeLabel(pill, "", 34, 15, 84, 22, 18, ThemeTokens.PaperLight, font));
+            kpiDeltas.Add(ThemeTokens.MakeLabel(pill, "", 102, 2, 54, 16, 10, ThemeTokens.Mint, font, HorizontalAlignment.Right));
 
             if (i == 1)
             {
-                fuelMiniBar = new SegmentBarWidget { Position = new(36, 40), Size = new(122, 3) };
+                fuelMiniBar = new SegmentBarWidget { Position = new(34, 40), Size = new(118, 3) };
                 pill.AddChild(fuelMiniBar);
             }
 
@@ -650,8 +657,8 @@ public partial class Main : Control
             speedBtns.Add(sb);
         }
 
-        // Mute / audio feedback pill tucked cleanly inside top bar
-        muteBtn = ThemeTokens.MakeButton(bar, "♪", 1044, 14, 34, 33, 14, font, () =>
+        // Mute / audio feedback pill tucked cleanly between KPI pills (ends x=1030) and clockBox (x=1086)
+        muteBtn = ThemeTokens.MakeButton(bar, "♪", 1042, 14, 34, 33, 14, font, () =>
         {
             ApplyUserSettings(userSettings with { SoundEnabled = !userSettings.SoundEnabled });
         });
@@ -673,15 +680,18 @@ public partial class Main : Control
             (r.SowDay, "播种", DrawerMode.Dispatch)
         ];
 
+        milestoneStrip = new Control { Position = Vector2.Zero, Size = new(1600, 120), MouseFilter = MouseFilterEnum.Ignore };
+        AddChild(milestoneStrip);
+
         int startX = 330;
         // Subtle connecting track behind milestone pills
-        AddChild(new ColorRect { Position = new(startX + 44, 86), Size = new(6 * 96, 2), Color = new Color("d7b06b44"), MouseFilter = MouseFilterEnum.Ignore });
+        milestoneStrip.AddChild(new ColorRect { Position = new(startX + 44, 86), Size = new(6 * 96, 2), Color = new Color("d7b06b44"), MouseFilter = MouseFilterEnum.Ignore });
         for (int i = 0; i < milestones.Length; i++)
         {
             var m = milestones[i];
             int pillIdx = i;
             int x = startX + i * 96;
-            var btn = ThemeTokens.MakeButton(this, "", x, 72, 88, 30, 12, font, () =>
+            var btn = ThemeTokens.MakeButton(milestoneStrip, "", x, 72, 88, 30, 12, font, () =>
             {
                 if (InContinuation)
                 {
@@ -716,18 +726,18 @@ public partial class Main : Control
 
         // Symmetric top-strip brass pills flanking the 7 milestone pills:
         // Left: Global 1936 World Map (Tab) + East Asia 15-Zone Theater (T) | Right: Future Archive & National Vision (H)
-        worldMapPillBtn = ThemeTokens.MakeButton(this, "世界政区 (Tab)", 100, 72, 114, 30, 12, font, ToggleWorldMap);
+        worldMapPillBtn = ThemeTokens.MakeButton(milestoneStrip, "世界政区 (Tab)", 100, 72, 114, 30, 12, font, ToggleWorldMap);
         worldMapPillBtn.TooltipText = "切换 1936 全球世界政区图（查看全球国界、各国军力、宣战与攻占）与长三角调度图 (Tab)";
-        theaterPillBtn = ThemeTokens.MakeButton(this, "东亚15区 (T)", 220, 72, 98, 30, 12, font,
+        theaterPillBtn = ThemeTokens.MakeButton(milestoneStrip, "东亚15区 (T)", 220, 72, 98, 30, 12, font,
             () => SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater));
-        visionPillBtn = ThemeTokens.MakeButton(this, "未来档案馆 · 国家愿景 (H)", 1012, 72, 218, 30, 12, font,
+        visionPillBtn = ThemeTokens.MakeButton(milestoneStrip, "未来档案馆 · 国家愿景 (H)", 1012, 72, 218, 30, 12, font,
             () => SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision));
     }
 
     private void BuildLeftRail()
     {
         // Streamlined 7-domain command rail (Paradox/GDD09 hierarchy) + clean utility dock
-        var rail = new Panel { Position = new(14, 78), Size = new(72, 466) };
+        var rail = new Panel { Position = new(14, 78), Size = new(72, 466), ZIndex = 30 };
         rail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 12));
         AddChild(rail);
 
@@ -777,7 +787,7 @@ public partial class Main : Control
         telegramRailBtn.AddChild(telegramUnreadDot);
 
         // Compact utility rail below primary commands (Grand Strategy, Archives, Mods, Guide, Menu)
-        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 220) };
+        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 220), ZIndex = 30 };
         utilRail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("091c20e8"), ThemeTokens.BrassLine, 8, 1, 8));
         AddChild(utilRail);
 
@@ -1018,7 +1028,7 @@ public partial class Main : Control
     private void BuildBottomDock()
     {
         // Bottom-left Advisor Toast featuring real cabinet.png portrait
-        var toast = new Panel { Position = new(14, 792), Size = new(368, 92) };
+        var toast = new Panel { Position = new(14, 792), Size = new(368, 92), ZIndex = 30 };
         toast.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkPanel, ThemeTokens.Brass, 8, 1, 14));
         AddChild(toast);
 
@@ -1039,7 +1049,7 @@ public partial class Main : Control
         toast.AddChild(toastBtn);
 
         // Bottom-center floating Map Lens & 90-day Milestone Scrubber (reclaims huge bottom slab!)
-        var centerDock = new Panel { Position = new(398, 800), Size = new(836, 84) };
+        var centerDock = new Panel { Position = new(398, 800), Size = new(836, 84), ZIndex = 30 };
         centerDock.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 14));
         AddChild(centerDock);
 
@@ -1105,7 +1115,7 @@ public partial class Main : Control
         statusChips = ThemeTokens.MakeLabel(centerDock, "", 14, 60, 808, 18, 11, ThemeTokens.Mint, font);
 
         // Bottom-right compact utility capsule
-        var utilDock = new Panel { Position = new(1250, 800), Size = new(334, 84) };
+        var utilDock = new Panel { Position = new(1250, 800), Size = new(334, 84), ZIndex = 30 };
         utilDock.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.InkGlass, ThemeTokens.BrassLine, 8, 1, 14));
         AddChild(utilDock);
 
@@ -2727,6 +2737,7 @@ public partial class Main : Control
 
         bool wideOverlay = inBureau || drawer == DrawerMode.Cabinet || playtestGuideView.Visible;
         bureauBackdrop.Visible = wideOverlay;
+        milestoneStrip.Visible = !wideOverlay;
 
         bool thActive = drawer == DrawerMode.Theater;
         int blkCnt = session.TheaterDirective.BlockedZones?.Length ?? 0;
@@ -3598,6 +3609,238 @@ public partial class Main : Control
         GD.Print("TIDE_M2_SMOKE_OK");
         GD.Print("TIDE_SMOKE_OK");
         GetTree().Quit();
+    }
+
+    private async void AuditUiButtons()
+    {
+        interactiveEvents = false;
+        int totalChecked = 0;
+        int totalBlocked = 0;
+        int totalZeroSize = 0;
+        int totalOverlaps = 0;
+
+        async Task SettleLayout()
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+
+        static Control? HitTest(Control node, Vector2 point)
+        {
+            if (!node.Visible) return null;
+            var rect = node.GetGlobalRect();
+            if (node.ClipContents && !rect.HasPoint(point)) return null;
+
+            for (int i = node.GetChildCount() - 1; i >= 0; i--)
+            {
+                if (node.GetChild(i) is Control child)
+                {
+                    var hit = HitTest(child, point);
+                    if (hit != null) return hit;
+                }
+            }
+
+            if (node.MouseFilter == MouseFilterEnum.Stop && rect.HasPoint(point))
+                return node;
+            return null;
+        }
+
+        void CollectButtons(Node root, List<Button> outList)
+        {
+            if (root is Control c && !c.Visible) return;
+            if (root is Button b && b.Visible && !b.Disabled && b.IsVisibleInTree())
+                outList.Add(b);
+            foreach (Node ch in root.GetChildren())
+                CollectButtons(ch, outList);
+        }
+
+        async Task CheckScreen(string name, Control? focusRoot = null, bool skipBackdropCoveredBase = false)
+        {
+            Refresh();
+            await SettleLayout();
+            var scope = focusRoot ?? this;
+            var btns = new List<Button>();
+            CollectButtons(scope, btns);
+            int blocked = 0;
+            foreach (var b in btns)
+            {
+                var r = b.GetGlobalRect();
+                if (r.Size.X < 4 || r.Size.Y < 4)
+                {
+                    totalZeroSize++;
+                    GD.Print($"AUDIT_TINY [{name}] '{b.Text}' rect={r}");
+                    continue;
+                }
+                var center = r.GetCenter();
+                if (center.X < 0 || center.Y < 0 || center.X > 1600 || center.Y > 900) continue; // scrolled off-view
+                // Skip buttons whose center is clipped out of an ancestor ScrollContainer / ClipContents control
+                bool clippedOut = false;
+                for (var p = b.GetParent() as Control; p != null && p != this; p = p.GetParent() as Control)
+                {
+                    if ((p.ClipContents || p is ScrollContainer) && !p.GetGlobalRect().HasPoint(center))
+                    {
+                        clippedOut = true;
+                        break;
+                    }
+                }
+                if (clippedOut) continue;
+                totalChecked++;
+                var hit = HitTest(this, center);
+                if (hit != b)
+                {
+                    if (skipBackdropCoveredBase && hit == bureauBackdrop) continue;
+                    blocked++;
+                    totalBlocked++;
+                    string hitDesc = hit == null ? "<null>" : $"{hit.GetType().Name}({hit.Name})@{hit.GetGlobalRect()}";
+                    if (hit is Label hl) hitDesc += $" text='{hl.Text}'";
+                    GD.Print($"AUDIT_BLOCKED [{name}] btn='{b.Text}'@{r} hit={hitDesc}");
+                }
+            }
+
+            // Also check button-vs-button overlaps inside focusRoot (if provided) or across entire screen
+            var visibleBtns = btns.Where(b =>
+            {
+                var c = b.GetGlobalRect().GetCenter();
+                return c.X >= 0 && c.Y >= 0 && c.X <= 1600 && c.Y <= 900;
+            }).ToList();
+            for (int i = 0; i < visibleBtns.Count; i++)
+            {
+                var r1 = visibleBtns[i].GetGlobalRect();
+                for (int j = i + 1; j < visibleBtns.Count; j++)
+                {
+                    // Skip ancestor/descendant pairs
+                    if (visibleBtns[i].IsAncestorOf(visibleBtns[j]) || visibleBtns[j].IsAncestorOf(visibleBtns[i])) continue;
+                    var r2 = visibleBtns[j].GetGlobalRect();
+                    var inter = r1.Intersection(r2);
+                    if (inter.Size.X > 4 && inter.Size.Y > 4)
+                    {
+                        totalOverlaps++;
+                        GD.Print($"AUDIT_OVERLAP [{name}] '{visibleBtns[i].Text}'@{r1} <-> '{visibleBtns[j].Text}'@{r2}");
+                    }
+                }
+            }
+            GD.Print($"AUDIT_SCREEN [{name}] checked={btns.Count} blocked={blocked}");
+        }
+
+        void CloseAll()
+        {
+            mainMenuView.Visible = false;
+            tutorialOverlay.Visible = false;
+            prologueView.Visible = false;
+            grandEpilogueModal.Visible = false;
+            eventModal.HideModal();
+            epilogueView.Visible = false;
+            worldWarReportModal.HideModal();
+            playtestGuideView.Visible = false;
+            searchOverlay.Close();
+            HidePopovers();
+            SetDrawer(DrawerMode.None);
+        }
+
+        // 1. Base maps
+        Restart(0);
+        session.EnsureWorldMap(worldAtlas);
+        CloseAll();
+        worldMapMode = true; inspectorOpen = true; await CheckScreen("WorldMap");
+        worldMapMode = false; inspectorOpen = true; await CheckScreen("YangtzeMap");
+
+        // 2. Main Menu subtabs
+        OpenMainMenu(inGamePauseMode: false);
+        await CheckScreen("MainMenu_Welcome", mainMenuView);
+        mainMenuView.OpenSubTab("new"); await CheckScreen("MainMenu_New", mainMenuView);
+        mainMenuView.OpenSubTab("saves"); await CheckScreen("MainMenu_Saves", mainMenuView);
+        mainMenuView.OpenSubTab("lore"); await CheckScreen("MainMenu_Lore", mainMenuView);
+        mainMenuView.OpenSubTab("settings"); await CheckScreen("MainMenu_Settings", mainMenuView);
+        CloseAll();
+
+        // 3. Pause Menu
+        OpenMainMenu(inGamePauseMode: true);
+        await CheckScreen("PauseMenu", mainMenuView);
+        CloseAll();
+
+        // 4. Tutorial & Prologue
+        tutorialOverlay.Start(scenario, "返回");
+        await CheckScreen("Tutorial", tutorialOverlay);
+        CloseAll();
+        prologueView.Open(instantReveal: true);
+        await CheckScreen("Prologue", prologueView);
+        CloseAll();
+
+        // 5. Left-rail drawers
+        worldMapMode = false;
+        SetDrawer(DrawerMode.Dispatch); await CheckScreen("Dispatch", dispatchPanel);
+        sheetTab = DispatchSheetTab.Timetable; await CheckScreen("Dispatch_Timetable", dispatchPanel);
+        SetDrawer(DrawerMode.Cabinet);
+        cabinetView.SetTab(CabinetView.CabinetTab.Briefing); await CheckScreen("Cabinet_Briefing", cabinetView);
+        cabinetView.SetTab(CabinetView.CabinetTab.Deliberation); await CheckScreen("Cabinet_Delib", cabinetView);
+        cabinetView.SetTab(CabinetView.CabinetTab.Lore); await CheckScreen("Cabinet_Lore", cabinetView);
+        SetDrawer(DrawerMode.Inbox); await CheckScreen("NewsInbox", newsInboxView);
+        SetDrawer(DrawerMode.Archive); await CheckScreen("Archive", archivePanel);
+        SetDrawer(DrawerMode.Presets); await CheckScreen("Presets", presetPanel);
+        SetDrawer(DrawerMode.Mods); await CheckScreen("Mods", modManagerView);
+
+        // 6. All 6 Strategic Bureaus + BureauNavBar
+        foreach (var (m, root, lbl) in new (DrawerMode, Control, string)[]
+        {
+            (DrawerMode.Diplomacy, diplomacyView, "Diplomacy"),
+            (DrawerMode.Military, militaryView, "Military"),
+            (DrawerMode.Governance, governanceView, "Governance"),
+            (DrawerMode.Theater, theaterView, "Theater"),
+            (DrawerMode.Vision, visionView, "Vision"),
+            (DrawerMode.Grand, grandView, "Grand")
+        })
+        {
+            SetDrawer(m);
+            await CheckScreen(lbl, root);
+            await CheckScreen($"{lbl}_NavBar", bureauNavBar);
+        }
+        // Also verify persistent HUD chrome remains clickable while a wide bureau is open!
+        SetDrawer(DrawerMode.Diplomacy);
+        await CheckScreen("Diplomacy_WholeScreen");
+
+        // Also test GrandCampaignView pending decision + projects tab + epilogue
+        CloseAll();
+        session.StepTo(90);
+        session.EnterGrandCampaignMode(eastAsiaMap);
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true);
+        SetDrawer(DrawerMode.Grand);
+        await CheckScreen("Grand_Crisis", grandView);
+        CloseAll();
+
+        // 7. Playtest Guide, DateJump, Search, EventModal, Epilogue, GrandEpilogue, WorldWarReport
+        playtestGuideView.Visible = true; Refresh(); await CheckScreen("PlaytestGuide", playtestGuideView);
+        playtestGuideView.Visible = false;
+        RebuildDateJumpPopover(); dateJumpPanel.Visible = true; await CheckScreen("DateJump", dateJumpPanel);
+        dateJumpPanel.Visible = false;
+        OpenSearch(); await CheckScreen("SearchOverlay", searchOverlay);
+        searchOverlay.Close();
+
+        Restart(0);
+        if (ScenarioEvents.GetPendingDecision(session) is { } ev)
+        {
+            eventModal.Open(ev); await CheckScreen("EventModal", eventModal);
+            eventModal.HideModal();
+        }
+        session.StepTo(90);
+        epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
+        await CheckScreen("Epilogue", epilogueView);
+        epilogueView.Visible = false;
+
+        session.EnterGrandCampaignMode(eastAsiaMap);
+        session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false);
+        grandEpilogueModal.Open(NarrativeLore.BuildGrandEpilogue(session));
+        await CheckScreen("GrandEpilogue", grandEpilogueModal);
+        grandEpilogueModal.Visible = false;
+
+        Restart(0);
+        var wm = session.EnsureWorldMap(worldAtlas);
+        var (_, wr) = session.ApplyWorldMapAction(worldAtlas, "declare_war", "JPN", "JPN_KOR");
+        worldWarReportModal.OpenWarDeclaration(worldAtlas, session.WorldMap!, "JPN", "JPN_KOR", wr);
+        await CheckScreen("WorldWarReport", worldWarReportModal);
+        worldWarReportModal.HideModal();
+
+        GD.Print($"AUDIT_SUMMARY checked={totalChecked} blocked={totalBlocked} tiny={totalZeroSize} overlaps={totalOverlaps}");
+        GetTree().Quit(totalBlocked > 0 ? 1 : 0);
     }
 
     private async Task SaveShot(string fileName)
