@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 const html=readFileSync(new URL('潮汐1936-界面预览.html',import.meta.url),'utf8');
 const code=Array.from(html.matchAll(/<script>([\s\S]+?)<\/script>/g),m=>m[1]).join('\n');
 assert.equal(html.match(/data:image\/png;base64/g).length,4);
-assert.doesNotMatch(html,/<link |<script src=|url\(art/);
+assert.doesNotMatch(html,/<link |<script src=|url\((?!data:|#)/);
 const listeners={};
 const listen=(key,fn)=>{listeners[key]=fn};
 const stage={style:{},querySelector:()=>null};

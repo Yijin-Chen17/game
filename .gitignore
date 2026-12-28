@@ -8,3 +8,7 @@ artifacts/
 *.suo
 .vs/
 .DS_Store
+
+# Local .NET and NuGet state when a tool uses the project directory as HOME
+/.local/share/NuGet/
+/Library/Application Support/Microsoft/DeveloperTools/

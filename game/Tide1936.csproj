@@ -12,10 +12,10 @@
     <EmbeddedResource Include="../content/scenarios/relief.jpg" LogicalName="relief.jpg" />
     <EmbeddedResource Include="../content/mods/relief/manifest.json" LogicalName="mods/relief/manifest.json" />
     <EmbeddedResource Include="../content/mods/relief/routes.json" LogicalName="mods/relief/routes.json" />
-    <EmbeddedResource Include="../ui09/art/terrain.png" LogicalName="terrain.png" />
-    <EmbeddedResource Include="../ui09/art/train.png" LogicalName="train.png" />
-    <EmbeddedResource Include="../ui09/art/cabinet.png" LogicalName="cabinet.png" />
-    <EmbeddedResource Include="../ui09/art/port.png" LogicalName="port.png" />
+    <EmbeddedResource Include="../content/art/terrain.png" LogicalName="terrain.png" />
+    <EmbeddedResource Include="../content/art/train.png" LogicalName="train.png" />
+    <EmbeddedResource Include="../content/art/cabinet.png" LogicalName="cabinet.png" />
+    <EmbeddedResource Include="../content/art/port.png" LogicalName="port.png" />
     <EmbeddedResource Include="../content/fonts/NotoSansSC.ttf" LogicalName="NotoSansSC.ttf" />
     <EmbeddedResource Include="../content/fonts/OFL.txt" LogicalName="OFL.txt" />
   </ItemGroup>

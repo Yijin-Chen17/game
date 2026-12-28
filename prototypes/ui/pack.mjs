@@ -3,8 +3,8 @@ import {readFileSync as read,writeFileSync as write} from 'node:fs';
 const local=file=>new URL(file,import.meta.url);
 const file=name=>read(local(name),'utf8');
 const images=new Map();
-const styles=file('style.css').replace(/url\((art\/\w+\.png)\)/g,(_,name)=>{
- const key='--png-'+name.slice(4,-4);
+const styles=file('style.css').replace(/url\((\.\.\/\.\.\/content\/art\/(\w+)\.png)\)/g,(_,name,stem)=>{
+ const key='--png-'+stem;
  images.set(key,'url(data:image/png;base64,'+read(local(name)).toString('base64')+')');
  return 'var('+key+')';
 });
