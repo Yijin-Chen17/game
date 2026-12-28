@@ -29,13 +29,43 @@ public sealed partial class Campaign
         }
     }
 
+    private IOrderedEnumerable<Freight> DispatchOrder() =>
+        queue.OrderBy(j => j.Priority).ThenBy(j => j.Created).ThenBy(j => j.Id);
+
+    // GDD 01 §5.5. An emergency release spends unassigned holds first. Preserve
+    // dispatch precedence on the remaining fuel, including for older pooled saves.
+    // Once reduced, a pending order must never absorb a different order's new hold.
+    private string ReconcileFuelOrders(Warehouse source)
+    {
+        int available = source.Held;
+        List<string>? affected = null;
+        foreach (var job in DispatchOrder())
+        {
+            if (job.Origin != source.Id || job.Item != Cargo.Fuel) continue;
+            int funded = Math.Min(job.Left, available);
+            available -= funded;
+            if (funded == job.Left) continue;
+            (affected ??= []).Add($"{job.Order} 待发 {job.Left:N0} → {funded:N0}");
+            job.Left = funded;
+        }
+        if (affected == null) return "";
+        queue.RemoveAll(j => j.Left == 0);
+        return " · " + string.Join("，", affected);
+    }
+
+    internal static bool SystemFreightCode(string code) =>
+        code is "AG-01" or "EXTRA" ||
+        ((code.StartsWith("G-S-", StringComparison.Ordinal) || code.StartsWith("G-F-", StringComparison.Ordinal))
+            && int.TryParse(code.AsSpan(4), out int day) && day > 0);
+
     internal void ScheduleManualFreight(string orderCode, string origin, string target, Cargo item, int amount, int priority, bool locked)
     {
         if (string.IsNullOrWhiteSpace(orderCode)) throw new ArgumentException("运输单号为空");
         if (!warehouses.ContainsKey(origin) || !warehouses.ContainsKey(target) || origin == target)
             throw new ArgumentException("起终点无效");
         if (amount <= 0 || amount > Scenario.Capacity) throw new ArgumentException("运量越界");
-        if (queue.Any(j => j.Order == orderCode)) throw new InvalidOperationException($"存在未完成同名运单 {orderCode}");
+        if (SystemFreightCode(orderCode)) throw new ArgumentException("该编号已留给春耕或日常运粮计划。");
+        if (queue.Any(j => j.Order == orderCode) || transit.Any(b => b.Order == orderCode)) throw new InvalidOperationException($"存在未完成同名运单 {orderCode}");
         if (item == Cargo.Fuel)
         {
             var source = warehouses[origin];
@@ -45,26 +75,19 @@ public sealed partial class Campaign
         Enqueue(orderCode, origin, target, item, amount, priority, locked);
     }
 
-    internal (int CanceledAmount, int ReleasedFuel) CancelManualFreight(string orderCode)
+    internal (int CanceledAmount, int ReleasedFuel) CancelManualFreight(int id)
     {
-        var matches = queue.Where(j => j.Order == orderCode).ToList();
-        if (matches.Count == 0) return (0, 0);
-        int canceled = 0, released = 0;
-        foreach (var job in matches)
+        var job = queue.SingleOrDefault(j => j.Id == id);
+        if (job == null || SystemFreightCode(job.Order)) return (0, 0);
+        int released = 0;
+        if (job.Item == Cargo.Fuel)
         {
-            canceled += job.Left;
-            if (job.Item == Cargo.Fuel && warehouses.TryGetValue(job.Origin, out var source))
-            {
-                int release = Math.Min(job.Left, source.Held);
-                if (release > 0)
-                {
-                    source.Release(release);
-                    released += release;
-                }
-            }
-            queue.Remove(job);
+            var source = warehouses[job.Origin];
+            released = job.Left;
+            source.Release(released);
         }
-        return (canceled, released);
+        queue.Remove(job);
+        return (job.Left, released);
     }
 
     private void Dispatch(DayPolicy policy)
@@ -77,7 +100,7 @@ public sealed partial class Campaign
             int quantity=Scenario.Site(to).Ration;
             if(quantity>0) Enqueue($"G-{to}-{Day}","A",to,Cargo.Grain,quantity,1,false);
         }
-        foreach(var job in queue.OrderBy(j=>j.Priority).ThenBy(j=>j.Created).ThenBy(j=>j.Id))
+        foreach(var job in DispatchOrder())
         {
             string from=job.Origin,to=job.Target;
             var direct=Scenario.Edge(from,to);
@@ -120,6 +143,18 @@ public sealed partial class Campaign
                 }
             }
         }
+        if (Day == R.ReserveDay && Sowing is { } sowing)
+        {
+            var track = Scenario.Edge("S", "A");
+            int capacity = policy.Closed?.Contains(track.Id) == true ? 0 : track.Capacity;
+            var departures = transit.Where(b => b.Departed == Day && !b.Imported);
+            Sowing = sowing with
+            {
+                TrackCapacity = capacity, TrackUsed = capacity - remaining[track.Id],
+                OpposingGrain = departures.Where(b => b.RouteId == track.Id && b.From == "A" && b.Cargo == Cargo.Grain).Sum(b => b.Amount),
+                PortSent = departures.Where(b => b.From == "S" && b.Destination == "A" && b.Cargo == Cargo.Fuel).Sum(b => b.Amount)
+            };
+        }
         queue.RemoveAll(j=>j.Left==0);
     }
 
@@ -142,6 +177,8 @@ public sealed partial class Campaign
             if(n<b.Amount) pending.Add(b with { Amount=b.Amount-n });
             if(n==0)continue;
             Move(Phase.Arrival,target,b.Cargo,n,b.Imported?"合同卸货":"到站入库",BatchRef(b),!b.Imported);
+            if (b.To == "A" && b.Cargo == Cargo.Fuel && Sowing is { } sowing)
+                Sowing = sowing.Receive(b, n, Day, R.SowDay);
             if(b.To==b.Destination || b.Cargo==Cargo.Fuel && Day>=R.SowDay) continue;
             // Only enqueue the next leg at night. It cannot depart until the next day.
             if(b.Cargo==Cargo.Fuel) target.Hold(n);

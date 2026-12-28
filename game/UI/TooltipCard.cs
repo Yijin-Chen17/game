@@ -21,6 +21,7 @@ public sealed partial class TooltipCard : Control
 {
     private readonly Font font;
     private TooltipContent? content;
+    internal TooltipContent? Displayed => content;
     private Vector2 targetPos;
     private float fade;
 

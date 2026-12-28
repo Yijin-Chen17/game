@@ -43,7 +43,32 @@ public sealed record SupplySummary(
     int? ProjectStartDay,
     int Backlog,
     int MinStock,
-    int MaxBacklog);
+    int MaxBacklog)
+{
+    // An order first misses its deadline when still queued at close. Its eventual
+    // late shipment is a separate event, and may never occur within the trial.
+    public int OnTimeOrders => DeliveredOrders - LateOrders;
+    public int? FirstExtraOutputDay { get; init; }
+    public int? DeliveredByDay60 { get; init; }
+    public int? FirstMissedDeadline { get; init; }
+    public int? FirstLateShipment { get; init; }
+    public int? FirstBacklogClearance { get; init; }
+    public int? FinalBacklogClearance { get; init; }
+}
+
+/// <summary>Keep the existing national progress bands. A domestic application is not a
+/// funded line. Even a funded line needs observed extra output before the cutoff.</summary>
+public readonly record struct SupplyHandover(bool Started, bool Producing)
+{
+    public int Progress => Producing ? 100 : Started ? 65 : 20;
+
+    public static SupplyHandover At(SupplyPlan plan, SupplySummary result, int day)
+    {
+        bool started = plan.Project == SupplyProjectKind.Domestic
+            && result.ProjectStartDay is int start && start <= day;
+        return new(started, started && result.FirstExtraOutputDay is int extra && extra <= day);
+    }
+}
 
 public sealed record DepotDayRow(
     int Day,
@@ -133,7 +158,14 @@ public sealed record HarvestResult(
     int OilBatches,
     int FeedMeal,
     int UnpressedBeans,
-    int LeftFuel);
+    int LeftFuel)
+{
+    // GDD 07 R3 uses one seed per plot, five beans per batch and one lost unit per batch.
+    public int PoweredGrainPlots => (GrainFood - 5 * (100 - BeanPlots)) / 4;
+    public int PoweredBeanPlots => (FarmFuel - LeftFuel) / 20 - PoweredGrainPlots;
+    public int PressLoss => OilBatches;
+    public bool PressLimited => UnpressedBeans >= 5;
+}
 
 public sealed record GovernanceDirective(
     string SupplyPresetId = "domestic_early",
@@ -168,7 +200,7 @@ public sealed record GovernanceSnapshot(
 /// (90-day 100-household urban livelihood, bank liquidity vs capital clearing,
 /// and seasonal grain/oilseed crushing), matching checks/industry.py and checks/society.py.
 /// </summary>
-public static class IndustrySocietyEngine
+public static partial class IndustrySocietyEngine
 {
     public static readonly Dictionary<string, SupplyPlan> SupplyPresets = new(StringComparer.Ordinal)
     {
@@ -296,7 +328,15 @@ public static class IndustrySocietyEngine
             last.ProjectStartDay,
             last.Backlog,
             history.Min(r => r.Stock),
-            history.Max(r => r.Backlog));
+            history.Max(r => r.Backlog))
+        {
+            FirstExtraOutputDay = history.FirstOrDefault(r => r.ExtraProduced > 0)?.Day,
+            DeliveredByDay60 = days >= 60 ? history.Take(60).Sum(r => r.Shipped) : null,
+            FirstMissedDeadline = history.FirstOrDefault(r => r.Backlog > 0)?.Day,
+            FirstLateShipment = history.FirstOrDefault(r => r.Late > 0)?.Day,
+            FirstBacklogClearance = history.SkipWhile(r => r.Backlog == 0).FirstOrDefault(r => r.Backlog == 0)?.Day,
+            FinalBacklogClearance = last.Backlog == 0 ? history.LastOrDefault(r => r.Backlog > 0)?.Day + 1 : null
+        };
         return (summary, history.ToArray());
     }
 
@@ -324,10 +364,23 @@ public static class IndustrySocietyEngine
         return new DepotSummary(arrivalDay, earliestReady, fullEvening, rows.Sum(r => r.RepairCost), rows.ToArray());
     }
 
-    public static (CitySummary Summary, CityDayRow[] History) SimulateCityLivelihood(CityPolicy plan, int days = 90)
+    public static (CitySummary Summary, CityDayRow[] History) SimulateCityLivelihood(CityPolicy plan, int days = 90) =>
+        RunCity(plan, days, null);
+
+    // Optional, transient trace for the GDD 07 R1 fixture. Ordinary simulation and campaign
+    // saves never allocate or retain the household receipt array.
+    public static CityHouseholdTrace TraceCity(CityPolicy plan, int days = 90)
     {
-        int setup = (plan.ElectricTransit ? 3500 : 0) + (plan.JobRetraining ? 1800 : 0)
-            + (plan.PaymentDesk ? 400 : 0) + (plan.PowerSaving ? 2500 : 0);
+        if (days is < 1 or > 90) throw new ArgumentOutOfRangeException(nameof(days));
+        var receipts = new CityReceipt[days * 100];
+        var (summary, history) = RunCity(plan, days, receipts);
+        return new(summary, history, receipts);
+    }
+
+    private static (CitySummary Summary, CityDayRow[] History) RunCity(CityPolicy plan, int days, CityReceipt[]? receipts,
+        int reviewDay = 91, AidScope scope = AidScope.Retain, bool[]? graduated = null, CityPayrollDay[]? payroll = null)
+    {
+        int setup = CityPolicyComparison.SetupCost(plan);
         if (setup > plan.Budget)
             throw new InvalidOperationException($"启动投入 {setup} 超过财政预算 {plan.Budget}");
 
@@ -341,6 +394,7 @@ public static class IndustrySocietyEngine
         int farm = 0, grain = 28, price = 10;
         var history = new List<CityDayRow>(days);
         var order = Enumerable.Range(0, 100).ToArray();
+        var income = receipts == null && scope != AidScope.Unpaid ? null : new int[100];
 
         for (int day = 1; day <= days; day++)
         {
@@ -349,7 +403,7 @@ public static class IndustrySocietyEngine
             bool saving = plan.PowerSaving && day >= plan.RailDay;
 
             farm += 100;
-            int received = Math.Min(farm, Math.Min(!crisis || rail ? 100 : plan.Capacity, 300 - grain));
+            int received = CityDelivery.Plan(plan, day, farm, grain).Delivered;
             farm -= received;
             grain += received;
             int available = grain;
@@ -357,22 +411,24 @@ public static class IndustrySocietyEngine
             int powerLoss = Math.Max(0, (rail ? 20 : 0) - 12 - (saving ? 8 : 0));
             int fuel = rail ? 0 : received;
 
-            if (day == 1 || (crisis && (day - plan.ShockDay) % 7 == 0))
+            if (CityPriceLedger.Reprice(plan, day))
             {
-                int cost = crisis && !rail ? 12 : 10;
-                price = cost + (Math.Max(0, 100 - available) + 4) / 5;
+                var (cost, scarcity) = CityPriceLedger.Components(plan, day, available);
+                price = cost + scarcity;
             }
             int ask = plan.PriceCap ? Math.Min(price, 10) : price;
 
-            bool training = plan.JobRetraining && day >= plan.ShockDay && day < plan.ShockDay + 10;
-            bool converted = plan.JobRetraining && day >= plan.ShockDay + 10;
-            int paidWork = !crisis ? 80 : 50 + (converted ? 20 : 0);
+            bool training = plan.JobRetraining && day >= plan.ShockDay && day < plan.ShockDay + TrainingDays;
+            bool converted = plan.JobRetraining && day >= plan.ShockDay + TrainingDays;
+            int newPay = converted ? (payroll == null ? ConvertedWage : payroll[day - 1].Posted / ConvertedJobs) : 0;
+            int paidWork = !crisis ? 80 : 50 + (newPay > 0 ? ConvertedJobs : 0);
 
             for (int i = 0; i < 100; i++)
             {
                 int pay = i < 80 ? 14 : 11;
-                if (crisis && i < 30) pay = converted && i < 20 ? 13 : 0;
+                if (crisis && i < 30) pay = i < ConvertedJobs ? newPay : 0;
                 funds[i] += pay;
+                if (income != null) income[i] = pay;
             }
 
             int dayAid = 0, gap = 0, blocked = 0, lack = 0, sold = 0;
@@ -387,22 +443,35 @@ public static class IndustrySocietyEngine
                 return ra.CompareTo(rb);
             });
 
-            foreach (int i in order)
+            for (int rank = 0; rank < order.Length; rank++)
             {
+                int i = order[rank];
                 int need = Math.Max(0, ask - funds[i]);
+                PurchaseOutcome outcome;
                 if (!plan.PaymentDesk && day is >= 11 and <= 12 && i >= 80)
                 {
                     blocked++;
+                    outcome = PurchaseOutcome.PaymentBlocked;
                 }
-                else if (need > 0 && (!plan.PurchaseAid || need > treasury))
+                else if (need > 0 && (!plan.PurchaseAid || need > treasury ||
+                    (day >= reviewDay && (scope == AidScope.End ||
+                        scope == AidScope.Unpaid && income![i] > 0 ||
+                        scope == AidScope.AfterTwoWages && graduated![(day - 1) * 100 + i]))))
                 {
                     gap++;
+                    outcome = PurchaseOutcome.Unaffordable;
                 }
                 else if (grain == 0)
                 {
                     lack++;
+                    outcome = PurchaseOutcome.SoldOut;
                 }
-                else
+                else outcome = PurchaseOutcome.Purchased;
+
+                if (receipts != null)
+                    receipts[(day - 1) * 100 + rank] = new CityReceipt(day, i + 1, rank + 1, income![i],
+                        funds[i], ask, grain, treasury, unserved[i], outcome, training && i < ConvertedJobs);
+                if (outcome == PurchaseOutcome.Purchased)
                 {
                     treasury -= need;
                     dayAid += need;
@@ -418,7 +487,7 @@ public static class IndustrySocietyEngine
 
             history.Add(new CityDayRow(
                 day, received, available, ask, price, sold, blocked, gap, lack,
-                missed, dayAid, treasury, paidWork, training ? 20 : 0,
+                missed, dayAid, treasury, paidWork, training ? ConvertedJobs : 0,
                 farm, grain, powerLoss, fuel, (price - ask) * sold, unserved.Max()));
         }
 
@@ -448,34 +517,15 @@ public static class IndustrySocietyEngine
         return (summary, history.ToArray());
     }
 
-    public static BankClearingResult SimulateBankClearing(int bridge = 0, int writeoff = 0, int recap = 0)
-    {
-        int reserve = 20 + bridge;
-        int loans = 100;
-        int deposits = 110;
-        int debt = bridge;
-
-        int paid = Math.Min(35, reserve);
-        reserve -= paid;
-        deposits -= paid;
-        loans -= writeoff;
-        reserve += recap;
-
-        int pending = 35 - paid;
-        int capital = reserve + loans - deposits - debt;
-        var final = new BankState(reserve, loans, deposits, debt, capital);
-
-        string verdict = pending > 0
-            ? $"流动性中断：尚有 {pending} 账元支付未能当天清算，需拆借补足准备金。"
-            : capital < 0
-                ? $"清算恢复但资本穿底（资本 {capital}）：拆借仅解决当天转账，坏账仍需注资填补。"
-                : $"清算与资本双稳（待结算 0 · 净资本 {capital}）：流动性与资本充足率同步达标。";
-        return new BankClearingResult(pending, final, verdict);
-    }
+    public static BankClearingResult SimulateBankClearing(int bridge = 0, int writeoff = 0, int recap = 0) =>
+        BankClearingTrial.Run(bridge, writeoff, recap).Result;
 
     public static HarvestResult SimulateHarvestProcessing(
         int beanPlots = 20, int farmFuel = 2000, int pressCapacity = 40, bool grainFirst = true)
     {
+        if (beanPlots is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(beanPlots));
+        if (farmFuel < 0) throw new ArgumentOutOfRangeException(nameof(farmFuel));
+        if (pressCapacity < 0) throw new ArgumentOutOfRangeException(nameof(pressCapacity));
         int plots = Math.Min(100, farmFuel / 20);
         int g = 100 - beanPlots;
         int powered = grainFirst ? Math.Min(g, plots) : Math.Max(0, plots - beanPlots);
@@ -511,9 +561,9 @@ public static class IndustrySocietyEngine
         var equipment = new EquipmentCapability[]
         {
             new("现代电力机车", "铁路运力", true, fleetHealthy, fleetHealthy || domesticBuilt, domesticBuilt,
-                domesticBuilt ? "国产控制件投产，全周期可再造" : fleetHealthy ? "现役运转正常，依赖库存备件" : $"第 {supply.FirstJobGapDay} 日起运力缺勤"),
+                domesticBuilt ? $"试算 D{supply.FirstExtraOutputDay} 增产，期末可再造" : fleetHealthy ? "现役运转正常，依赖库存备件" : $"第 {supply.FirstJobGapDay} 日起运力缺勤"),
             new("精密数控控制件", "工业母机", true, supply.EndStock > 0, domesticBuilt || tradeFlow, domesticBuilt,
-                domesticBuilt ? $"期末余料 {supply.EndStock} 件，60单全交" : tradeFlow ? "靠旧世界易货补料，存在中断风险" : "进口断供，正消耗开局 90 件库存"),
+                domesticBuilt ? $"余 {supply.EndStock} 件，交 {supply.DeliveredOrders} 单，准时 {supply.OnTimeOrders}" : tradeFlow ? "靠旧世界易货补料，存在中断风险" : "进口断供，正消耗开局 90 件库存"),
             new("航母与驱逐动力", "海军装备", true, true, true, domesticBuilt,
                 "现役战力保持完整代差；大修需按期备齐补充件"),
             new("卫星与通信基站", "信息网络", true, true, domesticBuilt || tradeFlow, domesticBuilt,
@@ -523,8 +573,8 @@ public static class IndustrySocietyEngine
         string briefing = supply.FirstJobGapDay != null
             ? $"精卫预警：当前「{supplyPlan.Name}」会在第 {supply.FirstJobGapDay} 日出现运输队缺勤（完成 {supply.TotalJobs}/540）；建议切换「立即立项」提前建国产替代线。应龙汇报：当前民生方案 90 日可完成 {city.Sold:N0}/9,000 次家庭采购（基线 {baseCity.Sold:N0}）。"
             : city.PowerLoss > 0
-                ? $"精卫提示：电运替代启用后累计挤占加工用电 {city.PowerLoss} 单位，预算充裕时建议叠加「节能改造」归零电损；国产替代产线已保住 540/540 运输与 {supply.DeliveredOrders}/60 订单。"
-                : $"精卫与应龙联合汇报：工业控制件全期不断供（540/540 运输、{supply.DeliveredOrders}/60 订单），城区百户 90 日采购升至 {city.Sold:N0}/9,000（较不干预 +{city.Sold - baseCity.Sold:N0}），有薪岗位恢复至 {city.EndPaidJobs}/80。";
+                ? $"精卫提示：电运替代启用后累计挤占加工用电 {city.PowerLoss} 单位，「节能改造」需先投入 2,500，可在百户对比核对成交变化。「{supply.PlanName}」运输 540/540，交付 {supply.DeliveredOrders}/60，准时 {supply.OnTimeOrders} 单。"
+                : $"精卫与应龙联合汇报：「{supply.PlanName}」运输 540/540，交付 {supply.DeliveredOrders}/60，准时 {supply.OnTimeOrders} 单，城区百户 90 日采购升至 {city.Sold:N0}/9,000（较不干预 +{city.Sold - baseCity.Sold:N0}），有薪岗位恢复至 {city.EndPaidJobs}/80。";
 
         return new GovernanceSnapshot(
             session.World.Day, dir, supplyPlan, supply, depot, equipment,

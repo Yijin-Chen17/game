@@ -18,7 +18,7 @@ class Plan:
 
 
 # 30 个外贸家庭，50 个正常在岗家庭，20 个领取固定给付的家庭
-def city(plan=Plan(), days=90):
+def city(plan=Plan(), days=90, *, aid_review=None, purchases=None, first_pay_delay=0):
     assert days >= 1 and 0 < plan.capacity <= 100 and plan.rail_day >= plan.shock >= 1
     setup = 3500*plan.rail + 1800*plan.jobs + 400*plan.desk + 2500*plan.saving
     assert setup <= plan.budget
@@ -26,6 +26,7 @@ def city(plan=Plan(), days=90):
     funds = [36]*30 + [40]*50 + [30]*20
     initial = sum(funds)+plan.budget
     payroll = retailer = farm = delivered = 0
+    due = [0] * 20
     unserved = [0]*100
     grain = 28
     price = 10
@@ -49,11 +50,16 @@ def city(plan=Plan(), days=90):
         ask = min(price,10) if plan.cap else price
         training = plan.jobs and plan.shock <= day < plan.shock+10
         converted = plan.jobs and day >= plan.shock+10
-        paid_work = 80 if not crisis else 50 + 20*converted
+        paid_work = 80 if not crisis else 50
         for i in range(100):
             pay = 14 if i < 80 else 11
             if crisis and i < 30:
-                pay = 13 if converted and i < 20 else 0
+                pay = 0
+                if converted and i < 20:
+                    due[i] += 13
+                    if day >= plan.shock + 10 + first_pay_delay:
+                        pay, due[i] = due[i], 0
+                        paid_work += 1
             funds[i] += pay
             payroll += pay
         day_aid = gap = blocked = lack = sold = 0
@@ -63,11 +69,14 @@ def city(plan=Plan(), days=90):
             need = max(0,ask-funds[i])
             if not plan.desk and 11 <= day <= 12 and i >= 80:
                 blocked += 1
-            elif need and (not plan.aid or need > treasury):
+            elif need and (not plan.aid or need > treasury or
+                           (aid_review is not None and not aid_review(day, i, converted))):
                 gap += 1
             elif not grain:
                 lack += 1
             else:
+                if purchases is not None:
+                    purchases[day, i+1] = need
                 treasury -= need
                 day_aid += need
                 funds[i] -= ask-need

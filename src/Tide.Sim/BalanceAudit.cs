@@ -39,6 +39,10 @@ public sealed record BalanceRouteOutcome(
     bool EndedWithBlockade,
     string WorldOrderTitle);
 
+public sealed record BalanceRouteCheckpoint(
+    string RouteId, DateOnly Date, int Fuel, int ControlUnits, int Treasury,
+    double Satisfaction, int CoveragePct, int ReadinessPct, int ShortageDays);
+
 public sealed record BalanceAuditReport(
     BalanceRouteOutcome[] Outcomes,
     int DistinctWorldOrders,
@@ -48,7 +52,11 @@ public sealed record BalanceAuditReport(
     int CoalitionSpread,
     bool AnyHardDeadlock,
     bool AllSaturatedAtCeiling,
-    bool Passed);
+    bool Passed)
+{
+    // Sampling at existing simulation advance/decision boundaries; not daily cap duration.
+    public BalanceRouteCheckpoint[] Checkpoints { get; init; } = [];
+}
 
 /// <summary>
 /// Stage 08 Multi-Route 1936–1949 Balance Auditor.
@@ -77,8 +85,9 @@ public static class BalanceAuditor
     public static BalanceAuditReport RunAudit(Scenario scenario, TheaterTopology map)
     {
         var outcomes = new BalanceRouteOutcome[StandardRoutes.Length];
+        var checkpoints = new List<BalanceRouteCheckpoint>();
         for (int i = 0; i < StandardRoutes.Length; i++)
-            outcomes[i] = SimulateRoute(scenario, map, StandardRoutes[i]);
+            outcomes[i] = SimulateRoute(scenario, map, StandardRoutes[i], checkpoints.Add);
 
         int distinctOrders = outcomes.Select(o => o.WorldOrderTitle).Distinct(StringComparer.Ordinal).Count();
         double satSpread = outcomes.Max(o => o.EndSatisfaction) - outcomes.Min(o => o.EndSatisfaction);
@@ -102,10 +111,10 @@ public static class BalanceAuditor
 
         return new BalanceAuditReport(
             outcomes, distinctOrders, satSpread, fuelSpread, treasSpread, coalSpread,
-            anyDeadlock, allSaturated, passed);
+            anyDeadlock, allSaturated, passed) { Checkpoints = checkpoints.ToArray() };
     }
 
-    public static BalanceRouteOutcome SimulateRoute(Scenario scenario, TheaterTopology map, BalanceRouteSpec spec)
+    public static BalanceRouteOutcome SimulateRoute(Scenario scenario, TheaterTopology map, BalanceRouteSpec spec, Action<BalanceRouteCheckpoint>? observe = null)
     {
         var plan = scenario.Select(spec.BasePlanId);
         var session = new CampaignSession(scenario, plan);
@@ -153,6 +162,16 @@ public static class BalanceAuditor
         var targetEnd = spec.SandboxMode ? new DateOnly(1954, 12, 31) : GrandCampaignEngine.GrandEndDate;
         int crisesResolved = 0;
 
+        void ObserveCheckpoint()
+        {
+            if (observe is null) return;
+            var state = session.GrandCampaign!;
+            observe(new BalanceRouteCheckpoint(spec.Id, state.Date, state.Fuel,
+                state.ControlUnits, state.Treasury, state.Satisfaction,
+                state.HouseholdCoveragePct, state.MilitaryReadinessPct, state.TotalShortageDays));
+        }
+
+        ObserveCheckpoint();
         int guard = 0;
         while (session.GrandCampaign!.Date < targetEnd && guard++ < 400)
         {
@@ -170,6 +189,7 @@ public static class BalanceAuditor
                 session.ResolveGrandDecision(prompt.Choices[idx].Id, "bal");
                 crisesResolved++;
             }
+            ObserveCheckpoint();
         }
 
         var gc = session.GrandCampaign!;
@@ -209,6 +229,26 @@ public static class BalanceAuditor
         foreach (var o in r.Outcomes)
         {
             sb.AppendLine($"| {o.Spec.Name} | {o.EndDate:yyyy-MM} | {o.EndFuel:N0} | {o.EndControlUnits:N0} | {o.EndTreasury:N0} | {o.EndSatisfaction:F2} | {o.EndCoveragePct}% | {o.EndReadinessPct}% | {o.EndCrisis} | {o.EndCoalitionStage} | {o.ShortageDays} | {o.WorldOrderTitle} |");
+        }
+        if (r.Checkpoints.Length > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("## 路径采样：资源何时失去稀缺性");
+            sb.AppendLine();
+            sb.AppendLine("采样于原有推进和决策结束节点（非等间隔日采样）。首次触顶为首次**观察到**的触顶日；比例为采样占比，不代表持续时间。");
+            sb.AppendLine();
+            sb.AppendLine("| 路线 ID | 采样数 | 燃油首次触顶 / 占比 | 控制件首次触顶 / 占比 | 财政首次触顶 / 占比 | 满战备首次出现 / 占比 |");
+            sb.AppendLine("| --- | ---: | --- | --- | --- | --- |");
+            foreach (var group in r.Checkpoints.GroupBy(c => c.RouteId))
+            {
+                var samples = group.OrderBy(c => c.Date).ToArray();
+                string Cap(Func<BalanceRouteCheckpoint, bool> select)
+                {
+                    var hits = samples.Where(select).ToArray();
+                    return hits.Length == 0 ? $"— / 0/{samples.Length}" : $"{hits[0].Date:yyyy-MM-dd} / {hits.Length}/{samples.Length}";
+                }
+                sb.AppendLine($"| {group.Key} | {samples.Length} | {Cap(c => c.Fuel >= 80_000)} | {Cap(c => c.ControlUnits >= 2_000)} | {Cap(c => c.Treasury >= 999_999)} | {Cap(c => c.ReadinessPct >= 100)} |");
+            }
         }
         return sb.ToString();
     }

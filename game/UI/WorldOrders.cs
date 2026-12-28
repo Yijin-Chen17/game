@@ -11,7 +11,7 @@ public sealed partial class WorldOrders : Panel
 {
     private readonly WorldAtlas atlas;
     private readonly Button trade, deter, war, strike, confirm, cancel, withdraw, redeployBtn, buildBtn;
-    private readonly Button[] tradeSubBtns;
+    public event Action<string>? TradeRequested;
     private readonly Button[] deterSubBtns;
     private readonly Label note, homePrompt, homeGarrisonLabel;
     private readonly Button[] shortcuts;
@@ -36,8 +36,8 @@ public sealed partial class WorldOrders : Panel
             ThemeTokens.MakeButton(this, title, x, y, w, 36, 12, font, run);
         trade = Order("商贸外事", 8, 9, 92, () =>
         {
-            if (lesson != null) Preview("trade");
-            else OpenSubMenu("trade");
+            CancelPreview();
+            TradeRequested?.Invoke(target);
         });
         deter = Order("威慑通牒", 107, 9, 92, () =>
         {
@@ -56,22 +56,6 @@ public sealed partial class WorldOrders : Panel
             else Preview(Occupied ? "liberate_return" : "strike_region");
         });
 
-        tradeSubBtns =
-        [
-            ThemeTokens.MakeButton(this, "石油易货", 8, 52, 69, 34, 11, font, () => Preview("trade_oil")),
-            ThemeTokens.MakeButton(this, "工业互惠", 82, 52, 69, 34, 11, font, () =>
-            {
-                var rel = state.NationRelations.GetValueOrDefault(target);
-                Preview(rel == WorldDiplomaticStatus.TradePartner ? "form_alliance"
-                    : rel == WorldDiplomaticStatus.Allied ? "trade_grain" : "trade");
-            }),
-            ThemeTokens.MakeButton(this, "外交斡旋", 156, 52, 69, 34, 11, font, () => Preview("diplomatic_charm")),
-            ThemeTokens.MakeButton(this, "粮贸互换", 230, 52, 68, 34, 11, font, () =>
-            {
-                bool hasDeal = WorldMapEngine.FindTradeDeal(state, target) != null;
-                Preview(hasDeal ? "cancel_trade" : "trade_grain");
-            })
-        ];
         deterSubBtns =
         [
             ThemeTokens.MakeButton(this, "前沿威慑", 8, 52, 69, 34, 11, font, () => Preview("deter")),
@@ -175,7 +159,6 @@ public sealed partial class WorldOrders : Panel
     {
         int curDay = state.CurrentDay;
         bool home = target == "CHN", reviewing = pending != null;
-        bool showTradeSub = !home && lesson == null && subMenu == "trade";
         bool showDeterSub = !home && lesson == null && subMenu == "deter";
         confirm.Visible = cancel.Visible = reviewing;
         foreach (var shortcut in shortcuts) shortcut.Visible = !reviewing && lesson == null;
@@ -184,7 +167,6 @@ public sealed partial class WorldOrders : Panel
         buildBtn.Visible = home && lesson == null;
         redeployBtn.Visible = home && lesson == null;
         trade.Visible = deter.Visible = war.Visible = !home;
-        foreach (var b in tradeSubBtns) b.Visible = showTradeSub;
         foreach (var b in deterSubBtns) b.Visible = showDeterSub;
 
         if (home)
@@ -231,22 +213,9 @@ public sealed partial class WorldOrders : Panel
         var opHere = ActiveOpOnRegion;
 
         bool Allows(string kind) => lesson == null || lesson == kind;
-        if (lesson != null)
-        {
-            trade.Disabled = home || eliminated || embargo || partner || AtWar || !Allows("trade");
-            trade.Text = embargo ? "贸易禁运" : partner ? "已签约" : "商贸协定";
-        }
-        else
-        {
-            trade.Disabled = home || eliminated || AtWar;
-            trade.Text = activeDeal != null ? $"商路·{WorldMapEngine.TradeDealKindLabel(activeDeal.Kind)[..2]}"
-                : allied ? "同盟外事"
-                : embargo ? "禁运斡旋"
-                : partner ? "商贸升级"
-                : "商贸外事";
-            trade.TooltipText = AtWar ? "交战状态无法开展商贸外事"
-                : "展开商贸与外事选项：石油易货、工业互惠、粮贸互换、外交斡旋与缔结同盟";
-        }
+        trade.Disabled = home || !Allows("trade");
+        trade.Text = "商贸外事";
+        trade.TooltipText = "管理商路、比较易货收益、派出使团或缔结同盟 (R)";
 
         bool deterredToday = state.RecentOps.Any(o => o.Day == curDay && o.TargetCode == target && o.ActionLabel == "战略威慑");
         if (lesson != null)
@@ -261,34 +230,6 @@ public sealed partial class WorldOrders : Panel
             deter.Text = isDeterred ? "威慑·通牒" : "威慑通牒";
             deter.TooltipText = AtWar ? "已处于交战状态，请直接进攻或停战谈判"
                 : "展开军事威慑与强硬通牒：前沿海空威慑（压制联防10日）、破封解禁通牒、能源特许施压";
-        }
-
-        if (showTradeSub)
-        {
-            var oilRes = WorldMapEngine.ApplyAction(atlas, state, curDay, "trade_oil", target, region);
-            tradeSubBtns[0].Disabled = !oilRes.Success;
-            tradeSubBtns[0].TooltipText = oilRes.Success ? "以工业品每日换取原油/燃油进口" : oilRes.Message;
-            ThemeTokens.StyleButton(tradeSubBtns[0], active: pending == "trade_oil", primary: oilRes.Success && activeDeal?.Kind != TradeDealKind.OilBarter);
-
-            string slot1Kind = relStatus == WorldDiplomaticStatus.TradePartner ? "form_alliance"
-                : allied ? "trade_grain" : "trade";
-            var s1Res = WorldMapEngine.ApplyAction(atlas, state, curDay, slot1Kind, target, region);
-            tradeSubBtns[1].Text = slot1Kind == "form_alliance" ? "缔结同盟" : slot1Kind == "trade_grain" ? "粮贸互换" : "工业互惠";
-            tradeSubBtns[1].Disabled = !s1Res.Success;
-            tradeSubBtns[1].TooltipText = s1Res.Success ? "提升双边战略合作等级" : s1Res.Message;
-            ThemeTokens.StyleButton(tradeSubBtns[1], active: pending == slot1Kind);
-
-            var charmRes = WorldMapEngine.ApplyAction(atlas, state, curDay, "diplomatic_charm", target, region);
-            tradeSubBtns[2].Disabled = !charmRes.Success;
-            tradeSubBtns[2].TooltipText = charmRes.Success ? "派遣使团：好感+14、威胁-10、紧张-2，可推动解除禁运" : charmRes.Message;
-            ThemeTokens.StyleButton(tradeSubBtns[2], active: pending == "diplomatic_charm", primary: embargo && charmRes.Success);
-
-            string slot3Kind = activeDeal != null ? "cancel_trade" : "trade_grain";
-            var s3Res = WorldMapEngine.ApplyAction(atlas, state, curDay, slot3Kind, target, region);
-            tradeSubBtns[3].Text = activeDeal != null ? "中止商路" : "粮贸互换";
-            tradeSubBtns[3].Disabled = !s3Res.Success;
-            tradeSubBtns[3].TooltipText = s3Res.Success ? (activeDeal != null ? "中止当前定向商路释放槽位" : "以少量工业品每日换取主粮进口") : s3Res.Message;
-            ThemeTokens.StyleButton(tradeSubBtns[3], active: pending == slot3Kind, danger: activeDeal != null);
         }
 
         if (showDeterSub)
@@ -395,14 +336,14 @@ public sealed partial class WorldOrders : Panel
             strike.TooltipText = est?.BlockedReason ?? "预览兵力对比、每日油/工业品补给与预计战损";
         }
 
-        ThemeTokens.StyleButton(trade, active: showTradeSub, primary: lesson == "trade");
+        ThemeTokens.StyleButton(trade, primary: lesson == "trade");
         ThemeTokens.StyleButton(deter, active: showDeterSub);
         ThemeTokens.StyleButton(war, primary: AtWar || lesson == "declare_war", danger: !AtWar && !war.Disabled);
         ThemeTokens.StyleButton(strike, primary: !strike.Disabled && !Occupied && !HasPlayerOpOnRegion, danger: HasPlayerOpOnRegion);
 
         int count = atlas.Regions.Count(r => r.OwnerCode == target && state.RegionControllers[r.Id] == "CHN");
         withdraw.Visible = (pending is "peace" or "peace_withdraw") && count > 0;
-        strike.Visible = !home && !withdraw.Visible && !showTradeSub && !showDeterSub;
+        strike.Visible = !home && !withdraw.Visible && !showDeterSub;
         withdraw.Text = pending == "peace_withdraw" ? "改为保留占领区" : $"改为撤军归还 {count} 区  ·  每区好感 +25";
 
         if (lesson != null && !reviewing)
@@ -412,7 +353,7 @@ public sealed partial class WorldOrders : Panel
                 "advance" => $"当前可用燃油 {available.Fuel}，工业品 {available.Goods}。\n军需在民用基础交通之后扣除。",
                 "deploy" => $"当前驻防 {WorldMapEngine.GarrisonPower(atlas, state, region)}。调防后立即守备，组织度下降 {WorldMapEngine.RedeployOrgCost}，需整备 {WorldMapEngine.RedeployDays} 日才能出击。",
                 "select" => "试着点击日本或澳大利亚。",
-                "trade" => "协定有效时不能重复签约。",
+                "trade" => "进商贸外事，选择工业互惠。签约后次日开始到货。",
                 "declare_war" => "宣战会中止贸易、触发 2 日展开并引发各国反应。",
                 "strike_region" => "陆路投入陆军和空军，跨海投入陆军和海军。作战后的编队需要休整。",
                 _ => "点上方「停战谈判」，再选择停战条件。"
@@ -429,12 +370,6 @@ public sealed partial class WorldOrders : Panel
                 "peace" => count > 0 ? "确认停战并保留占领区" : "确认停战",
                 "peace_withdraw" => "确认撤军并停战",
                 "declare_war" => "确认宣战",
-                "trade" => "确认签约",
-                "trade_oil" => "确认石油易货",
-                "trade_grain" => "确认粮贸互换",
-                "cancel_trade" => "确认中止商路",
-                "diplomatic_charm" => "确认派出使团",
-                "form_alliance" => "确认缔结同盟",
                 "deter" => "确认海空威慑",
                 "ultimatum_embargo" => "确认下达破封通牒",
                 "ultimatum_oil" => "确认施压能源特许",
@@ -444,19 +379,9 @@ public sealed partial class WorldOrders : Panel
                 "abort_operation" => "确认中止进攻",
                 _ => "确认撤军"
             };
-            ThemeTokens.StyleButton(confirm, primary: pending is not ("declare_war" or "abort_operation" or "cancel_trade" or "ultimatum_oil"),
-                danger: pending is "declare_war" or "abort_operation" or "cancel_trade" or "ultimatum_oil");
+            ThemeTokens.StyleButton(confirm, primary: pending is not ("declare_war" or "abort_operation" or "ultimatum_oil"),
+                danger: pending is "declare_war" or "abort_operation" or "ultimatum_oil");
             note.Text = result.Success ? PreviewText(pending!, result, count, est) : result.Message;
-        }
-        else if (showTradeSub)
-        {
-            int usedDeals = WorldMapEngine.GetActiveTradeDeals(state).Length;
-            int maxDeals = WorldMapEngine.GetMaxActiveTradeDeals(state);
-            int allyMin = NationalPolicyEngine.EvaluateModifiers(state).AllianceOpinionThreshold;
-            string dealLine = activeDeal != null
-                ? $"当前商路：{WorldMapEngine.TradeDealKindLabel(activeDeal.Kind)}（油+{activeDeal.DailyFuelIn}/粮+{activeDeal.DailyGrainIn}/工-{activeDeal.DailyGoodsOut}）"
-                : $"活跃双边商路 {usedDeals}/{maxDeals} 条 · 请选择上方商贸或外事方案";
-            note.Text = $"{dealLine}\n石油易货可实时换取燃油；外交斡旋可缓和禁运并冲击同盟（好感≥{allyMin}）。";
         }
         else if (showDeterSub)
         {
@@ -528,8 +453,8 @@ public sealed partial class WorldOrders : Panel
                 else if (partner)
                 {
                     string dealTxt = activeDeal != null
-                        ? $"{WorldMapEngine.TradeDealKindLabel(activeDeal.Kind)}运行中（油+{activeDeal.DailyFuelIn} 粮+{activeDeal.DailyGrainIn} 工-{activeDeal.DailyGoodsOut}）"
-                        : "商贸伙伴生效中 · 可点上方切换石油易货或冲刺同盟";
+                        ? $"{WorldMapEngine.TradeDealKindLabel(activeDeal.Kind)}约定每日油+{activeDeal.DailyFuelIn} 粮+{activeDeal.DailyGrainIn} 工-{activeDeal.DailyGoodsOut} · R 查到货"
+                        : "尚无在用商路 · 点击商贸外事重新签约";
                     note.Text = $"{dealTxt}\n{statusHint}威胁 {th} · {rxNote ?? "双边关系稳定"}。";
                 }
                 else
@@ -573,21 +498,8 @@ public sealed partial class WorldOrders : Panel
                 : (eval.WillYield ? $"迫使对方每日供油 +{WorldMapEngine.BuildTradeDealOffer(atlas, state, state.CurrentDay, target, TradeDealKind.ForcedOilConcession).DailyFuelIn} 份（20日免工业品）" : "对方将抗议并立即实施贸易禁运！");
             return $"{name} · {eval.VerdictLabel}（{eval.Reason}）\n预计后果：{outcome}。";
         }
-        if (kind is "trade_oil" or "trade_grain")
-        {
-            var deal = WorldMapEngine.FindTradeDeal(next, target);
-            string flow = deal != null
-                ? (kind == "trade_oil" ? $"每日 -工业品 {deal.DailyGoodsOut} → +燃油 {deal.DailyFuelIn} 份（即刻生效！）" : $"每日 -工业品 {deal.DailyGoodsOut} → +主粮 {deal.DailyGrainIn} 份")
-                : "确立定向双边商路";
-            return $"{name}  {opinion}\n{flow}\n和平贸易每 10 日额外 +1 好感，可随时切换或中止。";
-        }
-
         return kind switch
         {
-            "trade" => $"{name}  {opinion}\n建立商贸伙伴并开辟工业互惠商路（每日主粮与财政增益，续局扩大出口）。",
-            "cancel_trade" => $"中止与 {name} 的当前定向商路（{opinion}），立即释放 1 个商路槽位。",
-            "diplomatic_charm" => $"{name}  {opinion}  紧张{tDelta:+0;-0;0}\n派遣工业外事使团（5日冷却），威胁降至 {WorldMapEngine.GetNationThreat(next, target)}。",
-            "form_alliance" => $"{name}  {opinion}\n缔结战略互助同盟：双边商路产出 +25%，对方永不加入对华联防！",
             "declare_war" => $"{name}  {opinion}  紧张{tDelta:+0;-0;0}\n展开{WorldMapEngine.WarPrepDays}日 · 冷却{WorldMapEngine.WarDeclareCooldownDays}日。{rxPreview}。",
             "deter" => $"{name}  {opinion}  紧张{tDelta:+0;-0;0}\n压制联防与参战意愿至 D{WorldMapEngine.GetDeterredUntilDay(next, target)}，并提升通牒成功率！",
             "covert_intel" => $"{name} · 情报渗透（紧张+1）\n建立 12 日情报优势：我方进攻 +15% · 敌方防御 -10%（交战破袭敌后勤 / 和平降温威胁）。",

@@ -96,7 +96,7 @@ public sealed partial class NationalPolicyModal : ColorRect
             : $"战略国策树 ({doneFocus}/9)";
 
         ThemeTokens.StyleButton(tabLawsBtn, active: activeTab == PolicyTab.LawsAndCards);
-        ThemeTokens.StyleButton(tabFocusBtn, active: activeTab == PolicyTab.FocusTree, primary: activeTab != PolicyTab.FocusTree && pol.ActiveFocus == null && doneFocus < 9);
+        ThemeTokens.StyleButton(tabFocusBtn, active: activeTab == PolicyTab.FocusTree);
         ThemeTokens.StyleButton(tabEraBtn, active: activeTab == PolicyTab.EraAndSummary);
 
         int lawCdLeft = Math.Max(0, pol.LastLawChangeDay + NationalPolicyEngine.LawSwitchCooldownDays - state.CurrentDay);
@@ -126,7 +126,7 @@ public sealed partial class NationalPolicyModal : ColorRect
     private void RenderLawsAndCards(NationalPolicyState pol, int lawCdLeft)
     {
         // --- TOP HALF: 3 HoI4 Mobilization Law Columns ---
-        ThemeTokens.MakeLabel(contentRoot, "一、国家核心法令（钢铁雄心式体制取舍 · 每项切换需 20 政务点，冷却 5 日）", 0, 0, 1188, 22, 13, ThemeTokens.GoldBright, font);
+        ThemeTokens.MakeLabel(contentRoot, "国家法令    /    每次调整一项，消耗 20 政务点，所有法令共用 5 日冷却", 0, 0, 1188, 22, 13, ThemeTokens.GoldBright, font);
 
         RenderLawColumn(0, "经济体制", NationalPolicyEngine.EconomyLaws, pol.EconomyLaw.ToString(), pol.PoliticalPower, lawCdLeft,
             id => LawRequested?.Invoke(Enum.Parse<EconomyLawKind>(id), null, null));
@@ -136,7 +136,7 @@ public sealed partial class NationalPolicyModal : ColorRect
             id => LawRequested?.Invoke(null, null, Enum.Parse<ConscriptionLawKind>(id)));
 
         // --- BOTTOM HALF: 3 Civ VI Policy Card Slots ---
-        ThemeTokens.MakeLabel(contentRoot, "二、政体政策卡槽（文明六式三系卡槽 · 装配消耗 12 政务点，无冷却随时调整）", 0, 316, 1188, 22, 13, ThemeTokens.GoldBright, font);
+        ThemeTokens.MakeLabel(contentRoot, "政策卡    /    每类只能启用一张，更换消耗 12 政务点，原效果随即失效", 0, 316, 1188, 22, 13, ThemeTokens.GoldBright, font);
 
         RenderCardSlotColumn(0, "经济内政卡槽", PolicyCardSlot.Economy, pol.EcoCardId, pol.PoliticalPower);
         RenderCardSlotColumn(1, "外交商贸卡槽", PolicyCardSlot.Diplomacy, pol.DipCardId, pol.PoliticalPower);
@@ -155,7 +155,11 @@ public sealed partial class NationalPolicyModal : ColorRect
         {
             var s = specs[i];
             bool active = s.Id == currentId;
-            bool canSwitch = !active && cdLeft == 0 && pp >= NationalPolicyEngine.LawSwitchPpCost;
+            var check = NationalPolicyEngine.TrySetLaw(state!, state!.CurrentDay,
+                eco: colIndex == 0 ? Enum.Parse<EconomyLawKind>(s.Id) : null,
+                trade: colIndex == 1 ? Enum.Parse<TradeLawKind>(s.Id) : null,
+                con: colIndex == 2 ? Enum.Parse<ConscriptionLawKind>(s.Id) : null);
+            bool canSwitch = check.Ok;
 
             var card = new Panel { Position = new(10, 32 + i * (rowH + 4)), Size = new(368, rowH) };
             card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(
@@ -164,13 +168,15 @@ public sealed partial class NationalPolicyModal : ColorRect
             box.AddChild(card);
 
             ThemeTokens.MakeLabel(card, s.Name, 10, 5, 210, 20, 13, active ? ThemeTokens.Mint : ThemeTokens.PaperLight, font);
-            string tag = active ? "当前生效 ✓" : cdLeft > 0 ? $"冷却 {cdLeft}日" : $"颁布 ({NationalPolicyEngine.LawSwitchPpCost}PP)";
+            string tag = active ? "生效中" : cdLeft > 0 ? $"冷却 {cdLeft} 日" :
+                pp < NationalPolicyEngine.LawSwitchPpCost ? "政务点不足" : !canSwitch ? "请先减少商路" : "颁布  20 点";
             string captureId = s.Id;
-            var btn = ThemeTokens.MakeButton(card, tag, 246, 6, 112, 24, 11, font, () => onPick(captureId), primary: canSwitch);
+            var btn = ThemeTokens.MakeButton(card, tag, 246, 3, 112, 23, 11, font, () => onPick(captureId), primary: canSwitch);
             btn.Disabled = !canSwitch;
+            btn.TooltipText = check.Message;
 
-            string detail = s.TradeOff == "无修正" ? s.Summary : $"{s.Summary}  |  代价：{s.TradeOff}";
-            ThemeTokens.MakeLabel(card, detail, 10, 28, 348, rowH - 30, 10,
+            string detail = s.TradeOff == "无修正" ? s.Summary : $"{s.Summary} · {s.TradeOff}";
+            ThemeTokens.MakeLabel(card, detail, 10, 28, 348, rowH - 28, 11,
                 active ? ThemeTokens.Foreground : ThemeTokens.Dim, font, HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
         }
     }

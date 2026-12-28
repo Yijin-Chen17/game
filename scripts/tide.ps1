@@ -61,6 +61,50 @@ function Invoke-Build {
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed ($LASTEXITCODE)" }
 }
 
+$CaptureTasks = Get-Content -LiteralPath (Join-Path $PSScriptRoot "capture-tasks.txt")
+function Invoke-CheckedClient {
+    param([string[]]$ClientArguments, [string]$Marker)
+    $clientOutput = & $GodotHeadless @ClientArguments 2>&1
+    $result = $LASTEXITCODE
+    $clientOutput | Write-Output
+    $lines = @($clientOutput | ForEach-Object { "$_" })
+    $prefix = if ($Task -eq "audit-ui") { '^AUDIT_SUMMARY' } else { '^TIDE_CAPTURE' }
+    if ($result -ne 0 -or @($lines -cmatch $prefix).Count -ne 1 -or
+        @($lines -cmatch $Marker).Count -ne 1 -or ($lines -match '^(ERROR:|SCRIPT ERROR:)')) {
+        throw "Godot $Task failed or missing completion marker ($result)"
+    }
+    if ($Task -eq "audit-ui") {
+        $expected = Get-Content -LiteralPath (Join-Path $Root "tests/ui-markers.expected")
+        $observed = @($lines -cmatch '^AUDIT_[A-Z0-9_]+_OK( |$)' | ForEach-Object { ($_ -split ' ')[0] })
+        $events = @($lines -cmatch '^AUDIT_([A-Z0-9_]+_OK( |$)|SUMMARY )')
+        if (-not $expected -or ($observed -join "`n") -cne ($expected -join "`n") -or $events[-1] -cnotmatch $Marker) {
+            throw "Incomplete or mismatched UI interaction markers"
+        }
+    }
+}
+
+function Invoke-CheckedSmoke {
+    param([switch]$SaveLog)
+    $outputLines = & $GodotHeadless --headless --path game --quit-after 60 -- --smoke 2>&1
+    $exitCode = $LASTEXITCODE
+    if ($SaveLog) {
+        $outputLines | Tee-Object -FilePath (Join-Path $ArtifactsDir "smoke.log")
+    } else {
+        $outputLines | Write-Output
+    }
+    $lines = @($outputLines | ForEach-Object { "$_" })
+    if ($exitCode -ne 0 -or ($lines -match '^(ERROR:|SCRIPT ERROR:)')) {
+        throw "Godot smoke failed ($exitCode)"
+    }
+    $routes = Get-Content -LiteralPath (Join-Path $Root "tests/smoke.expected")
+    $markers = Get-Content -LiteralPath (Join-Path $Root "tests/smoke-markers.expected")
+    if (-not $routes -or -not $markers -or
+        (($lines -cmatch '^SMOKE ') -join "`n") -cne ($routes -join "`n") -or
+        (($lines -cmatch '^TIDE_.*SMOKE') -join "`n") -cne ($markers -join "`n")) {
+        throw "Incomplete or mismatched smoke routes and markers"
+    }
+}
+
 switch ($Task) {
     "restore" {
         Invoke-Restore
@@ -78,25 +122,21 @@ switch ($Task) {
     }
     "audit-ui" {
         Invoke-Build
-        & $GodotHeadless --headless --path game --quit-after 400 -- --audit-ui
-        if ($LASTEXITCODE -ne 0) { throw "Godot UI audit failed ($LASTEXITCODE)" }
+        Invoke-CheckedClient -ClientArguments @("--headless","--path","game","--quit-after","1200","--","--audit-ui") -Marker '^AUDIT_SUMMARY checked=[1-9][0-9]* blocked=0 tiny=0 overlaps=0$'
     }
     "smoke" {
         Invoke-Build
-        & $GodotHeadless --headless --path game --quit-after 60 -- --smoke
-        if ($LASTEXITCODE -ne 0) { throw "Godot smoke failed ($LASTEXITCODE)" }
+        Invoke-CheckedSmoke
     }
-    { $_ -in @(
-        "capture","capture-m2","capture-m3","capture-telegram","capture-epilogue",
-        "capture-council","capture-inbox","capture-cabinet","capture-saves","capture-mods",
-        "capture-diplomacy","capture-military","capture-governance","capture-vision",
-        "capture-opening","capture-worldmap","capture-deployment","capture-mainmenu","capture-tutorial",
-        "capture-theater","capture-grand","capture-grand-crisis","capture-grand-epilogue","capture-playtest","capture-prologue","capture-cabinet-lore"
-    ) } {
+    "captures" {
+        $CaptureTasks
+    }
+    { $_ -in $CaptureTasks } {
         Invoke-Build
-        $flag = "--$Task"
-        & $GodotHeadless --path game --quit-after 180 -- $flag
-        if ($LASTEXITCODE -ne 0) { throw "Godot $Task failed ($LASTEXITCODE)" }
+        $flag = "--" + $Task.ToLowerInvariant()
+        $fileName = "prototype" + $Task.ToLowerInvariant().Substring(7) + ".png"
+        $marker = '^TIDE_CAPTURE ' + [regex]::Escape($fileName) + ' Ok$'
+        Invoke-CheckedClient -ClientArguments @("--path","game","--quit-after","350","--",$flag) -Marker $marker
     }
     "sim" {
         & $DotnetExe build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
@@ -142,27 +182,7 @@ switch ($Task) {
         & $DotnetExe run --project src/Tide.Headless --no-build --no-restore -- --out artifacts/ledger
         if ($LASTEXITCODE -ne 0) { throw "Headless simulation failed ($LASTEXITCODE)" }
 
-        $smokeLog = Join-Path $ArtifactsDir "smoke.log"
-        $smokeOut = & $GodotHeadless --headless --path game --quit-after 60 -- --smoke 2>&1
-        $smokeOut | Tee-Object -FilePath $smokeLog
-        if ($LASTEXITCODE -ne 0) { throw "Godot smoke exited with $LASTEXITCODE" }
-
-        $markers = @(
-            "TIDE_S8_SMOKE_OK","TIDE_S7C_SMOKE_OK","TIDE_S7B_SMOKE_OK","TIDE_S7A_SMOKE_OK",
-            "TIDE_S6D_SMOKE_OK","TIDE_S6C_SMOKE_OK","TIDE_S6B_SMOKE_OK","TIDE_S6A_SMOKE_OK",
-            "TIDE_M5_SMOKE_OK","TIDE_M4_SMOKE_OK","TIDE_M3_SMOKE_OK","TIDE_M2_SMOKE_OK","TIDE_SMOKE_OK"
-        )
-        $lines = Get-Content -Path $smokeLog
-        foreach ($m in $markers) {
-            if (-not ($lines -match "^$m")) { throw "Missing smoke marker: $m" }
-        }
-        $actualSmoke = ($lines | Where-Object { $_ -match "^SMOKE " }) -join "`n"
-        $expectedSmoke = ((Get-Content -Path (Join-Path $Root "tests/smoke.expected")) | Where-Object { $_.Trim() -ne "" }) -join "`n"
-        if ($actualSmoke.Trim() -ne $expectedSmoke.Trim()) {
-            Write-Host "EXPECTED:`n$expectedSmoke"
-            Write-Host "ACTUAL:`n$actualSmoke"
-            throw "SMOKE output mismatch against tests/smoke.expected"
-        }
+        Invoke-CheckedSmoke -SaveLog
         Write-Host "[ALL PASS] Build + InProc xUnit + Headless + Godot Smoke + smoke.expected verified!"
     }
     default {

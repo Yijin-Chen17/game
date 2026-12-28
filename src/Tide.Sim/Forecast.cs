@@ -4,7 +4,7 @@ public sealed record ForecastRequest(
     long DraftToken,
     int HorizonDays,
     CommandEnvelope[] DraftCommands,
-    string Label = "草案预览");
+    string Label = "草案预览", bool IncludePower = false);
 
 public sealed record ForecastEndpoint(
     int EndDay,
@@ -30,6 +30,8 @@ public sealed record ForecastDifference(
     string DraftValue,
     string Summary);
 
+public readonly record struct TrainUnload(int Evening, int Amount);
+
 public sealed record TrainScheduleEntry(
     int BatchId,
     string Order,
@@ -46,7 +48,17 @@ public sealed record TrainScheduleEntry(
     DateOnly AvailableDate,
     bool IsTransferLeg,
     bool LateForSowing,
-    int DelayDays);
+    int DelayDays,
+    TrackDayLoad? DepartureLoad = null,
+    int? OppositeGrain = null)
+{
+    // Arrival is scheduled. Availability follows the first actual unloading in the
+    // forecast, or a lower bound for batches still entirely in transit at cutoff.
+    public TrainUnload[] Unloads { get; init; } = [];
+    public int Pending => Amount - Unloads.Sum(x => x.Amount);
+    public int LateAmount { get; init; }
+    public int? EarliestPendingMorning { get; init; }
+}
 
 public sealed record TrackDayLoad(
     int Day,
@@ -61,12 +73,23 @@ public sealed record TrackDayLoad(
     public int TotalLoad => FuelLoad + GrainLoad + OtherLoad;
 }
 
+/// <summary>Stock immediately before basic transport consumes fuel and before dispatch
+/// removes held stock. Held fuel is already included in Total.</summary>
+public readonly record struct TrafficFuelCheck(int Day, int Held, int Available, int Demand)
+{
+    public int Total => Held + Available;
+    public int Gap => Math.Max(0, Demand - Available);
+}
+
 public sealed record ForecastSchedule(
     TrainScheduleEntry[] Trains,
     TrackDayLoad[] PeakTrackLoads,
     bool HasReserveConflict,
     int? ReserveConflictDay,
-    int ReserveConflictShortage);
+    int ReserveConflictShortage,
+    TrafficFuelCheck? OnReserveDay = null,
+    TrafficFuelCheck? FirstConflict = null,
+    TrafficFuelCheck? FirstTrafficGap = null);
 
 public sealed record ForecastComparison(
     long DraftToken,
@@ -80,9 +103,14 @@ public sealed record ForecastComparison(
     ForecastDifference? FirstDifference,
     string[] Assumptions,
     ForecastSchedule? BaselineSchedule = null,
-    ForecastSchedule? DraftSchedule = null)
+    ForecastSchedule? DraftSchedule = null,
+    PowerPriorityTrial? PowerTrial = null)
 {
     public bool AllDraftCommandsAccepted => DraftReceipts.All(r => r.Status != ReceiptStatus.Rejected);
+
+    public decimal? SowingSatisfactionDelta(Rules rules) =>
+        Draft.EndDay < rules.SowDay || Baseline.EndDay < rules.SowDay ? null
+            : rules.SowingPenalty(Baseline.Planted) - rules.SowingPenalty(Draft.Planted);
 
     public bool MatchesCurrent(CampaignSession session) =>
         BaseRevision == session.CurrentRevision
@@ -92,8 +120,49 @@ public sealed record ForecastComparison(
 /// <summary>
 /// Isolated, side-effect-free forecast simulator reusing the exact authoritative daily settlement rules.
 /// </summary>
+public sealed record EconomicOutlook(TradeDelivery[] Deliveries, int Fuel, int Goods, int FuelGap, int Planted, bool ContractSigned,
+    int ContractGoodsShortfall = 0);
+
 public static class ForecastEngine
 {
+    // Replay the real settlement order on a private branch. No forecast commands, ticks or
+    // checkpoints are written to the player's session. Continuation has a different ledger.
+    public static EconomicOutlook ProjectEconomy(CampaignSession session, WorldAtlas atlas,
+        WorldMapState proposed, RegionBuildCost? payment = null)
+    {
+        var stock = session.AvailableWorldSupply;
+        if (session.InContinuation || session.World.Complete)
+        {
+            var rows = new List<TradeDelivery>();
+            WorldMapEngine.EvaluateDailyTradeFlow(atlas, proposed, session.TradeSeaBlockaded,
+                stock.Goods - (payment?.Goods ?? 0), Math.Max(0, 80000 - stock.Fuel + (payment?.Fuel ?? 0)),
+                Math.Max(0, 30000 - (session.GrandCampaign?.Grain ?? 0)), rows);
+            return new(rows.ToArray(), stock.Fuel, stock.Goods, 0, session.World.Planted, session.World.ActiveContract != null);
+        }
+        var snapshot = session.CaptureSessionSnapshot() with { WorldMap = proposed };
+        var trial = CampaignSession.FromSessionSnapshot(session.Scenario, snapshot);
+        trial.AttachWorldAtlas(atlas);
+        if (payment is { } cost && !trial.World.SpendDevelopmentResources(cost.Goods, cost.Fuel))
+            throw new InvalidOperationException("库存不足以模拟建设。");
+        // Contracts are paid before production or imports on the signing day.
+        int lastFundingDay = session.Scenario.Rules.ContractDay - 1;
+        int shortfall = 0;
+        int MissingGoods() => Math.Max(0, session.Scenario.Deal(trial.World.Plan.Contract).Price
+            - trial.World.Stocks.Single(n => n.Id == "F").Goods);
+        if (trial.World.Day == lastFundingDay) shortfall = MissingGoods();
+        trial.Step();
+        var shipments = trial.World.LastTradeDeliveries;
+        if (session.World.Day < lastFundingDay)
+        {
+            trial.StepTo(lastFundingDay);
+            shortfall = MissingGoods();
+        }
+        trial.StepTo(session.Scenario.Duration);
+        return new(shipments, trial.World.Stocks.Single(s => s.Id == "S").Fuel,
+            trial.World.AvailableWorldSupply.Goods, trial.World.TotalFuelGap,
+            trial.World.Planted, trial.World.ActiveContract != null, shortfall);
+    }
+
     public static ForecastComparison Compare(
         CampaignSession session,
         ForecastRequest request,
@@ -149,6 +218,8 @@ public static class ForecastEngine
 
         int remaining = baseline.InContinuation ? 0 : scenario.Duration - baseRevision.Day;
         int steps = Math.Min(request.HorizonDays, remaining);
+        var power = request.IncludePower && steps > 0 && receipts.All(r => r.Status != ReceiptStatus.Rejected)
+            ? PowerPriorityTrial.Run(draft, cancellationToken) : null;
         ForecastDifference? firstDiff = null;
 
         var baseTracker = new ScheduleTracker(scenario, baseline.World.InTransit);
@@ -159,8 +230,8 @@ public static class ForecastEngine
             cancellationToken.ThrowIfCancellationRequested();
             var bRep = baseline.Step();
             var dRep = draft.Step();
-            baseTracker.Observe(bRep, baseline.ActivePolicy);
-            draftTracker.Observe(dRep, draft.ActivePolicy);
+            baseTracker.Observe(bRep, baseline.ActivePolicy, baseline.World.LastTrafficCheck);
+            draftTracker.Observe(dRep, draft.ActivePolicy, draft.World.LastTrafficCheck);
             firstDiff ??= DetectFirstDifference(bRep, dRep);
         }
 
@@ -177,8 +248,9 @@ public static class ForecastEngine
             receipts.ToArray(),
             firstDiff,
             assumptions,
-            baseTracker.Build(),
-            draftTracker.Build());
+            baseTracker.Build(baseline.World.Day),
+            draftTracker.Build(draft.World.Day),
+            power);
     }
 
     private sealed class ScheduleTracker
@@ -186,10 +258,9 @@ public static class ForecastEngine
         private readonly Scenario scenario;
         private readonly List<TrainScheduleEntry> trains = [];
         private readonly HashSet<int> seenBatches = [];
+        private readonly Dictionary<string, List<TrainUnload>> arrivals = [];
         private readonly List<TrackDayLoad> trackLoads = [];
-        private bool hasReserveConflict;
-        private int? conflictDay;
-        private int conflictShortage;
+        private TrafficFuelCheck? onReserveDay, firstConflict, firstGap;
 
         public ScheduleTracker(Scenario scenario, IEnumerable<Shipment> initialTransit)
         {
@@ -198,19 +269,19 @@ public static class ForecastEngine
                 RecordIfRelevant(b);
         }
 
-        public void Observe(DayReport rep, DayPolicy policy)
+        public void Observe(DayReport rep, DayPolicy policy, TrafficFuelCheck traffic)
         {
-            if (!hasReserveConflict && rep.FuelGap > 0 && rep.At("S").Held > 0)
-            {
-                hasReserveConflict = true;
-                conflictDay = rep.Day;
-                conflictShortage = rep.FuelGap;
-            }
+            if (traffic.Day != rep.Day || traffic.Gap != rep.FuelGap)
+                throw new InvalidOperationException("交通用油记录与日结不一致。");
+            if (rep.Day == scenario.Rules.ReserveDay) onReserveDay = traffic;
+            if (traffic.Gap > 0) firstGap ??= traffic;
+            if (traffic.Gap > 0 && traffic.Held > 0) firstConflict ??= traffic;
+
+            foreach (var entry in rep.Entries)
+                if (entry is { Phase: Phase.Arrival, Change: > 0, Ref: { } key } && arrivals.TryGetValue(key, out var list))
+                    list.Add(new(rep.Day, entry.Change));
 
             var departedToday = rep.Transit.Where(b => b.Departed == rep.Day).ToArray();
-            foreach (var b in departedToday)
-                RecordIfRelevant(b);
-
             // Track daily shared-capacity loads on domestic tracks during key dispatch days or when fuel/extra cargo runs.
             var r = scenario.Rules;
             foreach (var edge in scenario.Routes.Where(e => !e.Sea))
@@ -221,23 +292,30 @@ public static class ForecastEngine
                 int other = onEdge.Where(b => b.Cargo == Cargo.Goods).Sum(b => b.Amount);
                 bool closed = policy.Closed?.Contains(edge.Id) ?? false;
                 bool relevantDay = (rep.Day >= r.ReserveDay && rep.Day <= r.SowDay) || fuel > 0 || grain > 100 || closed;
-                if (relevantDay)
-                    trackLoads.Add(new(rep.Day, rep.Date, edge.Id, fuel, grain, other, edge.Capacity, closed));
+                if (!relevantDay && !onEdge.Any(IsRelevant)) continue;
+                var load = new TrackDayLoad(rep.Day, rep.Date, edge.Id, fuel, grain, other, edge.Capacity, closed);
+                trackLoads.Add(load);
+                foreach (var b in onEdge.Where(IsRelevant))
+                {
+                    int opposite = onEdge.Where(otherBatch => otherBatch.Cargo == Cargo.Grain &&
+                        otherBatch.From == b.To && otherBatch.To == b.From).Sum(otherBatch => otherBatch.Amount);
+                    RecordIfRelevant(b, load, opposite);
+                }
             }
         }
 
-        private void RecordIfRelevant(Shipment b)
+        private static bool IsRelevant(Shipment b) =>
+            !b.Imported && (b.Cargo == Cargo.Fuel || !b.Order.StartsWith("G-", StringComparison.Ordinal));
+
+        // For pre-existing transit the departure was outside the forecast. Never substitute
+        // another day's peak load for missing departure records.
+        private void RecordIfRelevant(Shipment b, TrackDayLoad? load = null, int? opposite = null)
         {
-            if (b.Imported) return;
-            // Record fuel trains, extra grain, and custom manual orders (exclude routine daily 60/20 grain rations to keep timetable clean).
-            bool isRelevant = b.Cargo == Cargo.Fuel || b.Order == "EXTRA" || !b.Order.StartsWith("G-", StringComparison.Ordinal);
-            if (!isRelevant || !seenBatches.Add(b.Id)) return;
+            if (!IsRelevant(b) || !seenBatches.Add(b.Id)) return;
 
             int availDay = b.Due + 1;
             bool isTransfer = b.To != b.Destination;
-            int sowDay = scenario.Rules.SowDay;
-            bool lateForSowing = b.Cargo == Cargo.Fuel && b.To == "A" && b.Order == "AG-01" && availDay > sowDay;
-            int delayDays = lateForSowing ? availDay - sowDay : 0;
+            arrivals.Add($"{b.Order}/{b.Id}", []);
 
             trains.Add(new(
                 b.Id,
@@ -254,16 +332,41 @@ public static class ForecastEngine
                 availDay,
                 scenario.Start.AddDays(availDay - 1),
                 isTransfer,
-                lateForSowing,
-                delayDays));
+                false,
+                0,
+                load,
+                opposite));
         }
 
-        public ForecastSchedule Build() => new(
-            trains.OrderBy(t => t.DepartedDay).ThenBy(t => t.BatchId).ToArray(),
+        private TrainScheduleEntry Reconcile(TrainScheduleEntry t, int endDay)
+        {
+            var drops = arrivals[$"{t.Order}/{t.BatchId}"].ToArray();
+            int pending = t.Amount - drops.Sum(x => x.Amount);
+            if (pending < 0) throw new InvalidOperationException("车次入库量超过发运量。");
+            int next = Math.Max(t.ArrivalDay, endDay + 1) + 1;
+            int first = drops.Length == 0 ? next : drops[0].Evening + 1;
+            int sow = scenario.Rules.SowDay;
+            int late = 0;
+            if (t.Cargo == Cargo.Fuel && t.To == "A" && !t.IsTransferLeg && t.DepartedDay < sow)
+                late = drops.Where(x => x.Evening >= sow).Sum(x => x.Amount) + (next > sow ? pending : 0);
+            return t with
+            {
+                Unloads = drops, AvailableDay = first, AvailableDate = scenario.Start.AddDays(first - 1),
+                EarliestPendingMorning = pending > 0 ? next : null,
+                LateAmount = late, LateForSowing = late > 0,
+                DelayDays = late > 0 ? (pending > 0 ? next : drops[^1].Evening + 1) - sow : 0
+            };
+        }
+
+        public ForecastSchedule Build(int endDay) => new(
+            trains.OrderBy(t => t.DepartedDay).ThenBy(t => t.BatchId).Select(t => Reconcile(t, endDay)).ToArray(),
             trackLoads.ToArray(),
-            hasReserveConflict,
-            conflictDay,
-            conflictShortage);
+            firstConflict != null,
+            firstConflict?.Day,
+            firstConflict?.Gap ?? 0,
+            onReserveDay,
+            firstConflict,
+            firstGap);
     }
 
     private static ForecastEndpoint ToEndpoint(CampaignSession session)

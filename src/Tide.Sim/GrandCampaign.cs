@@ -27,7 +27,25 @@ public sealed record NationalProjectDef(
     int GoodsCost,
     int TreasuryCost,
     int DurationDays,
-    int AdvisorIndex);
+    int AdvisorIndex,
+    int ControlCost = 0);
+
+public sealed record NationalProjectBalances(int Goods, int Treasury, int ControlUnits)
+{
+    public static NationalProjectBalances From(GrandCampaignState state) =>
+        new(state.Goods, state.Treasury, state.ControlUnits);
+}
+
+public sealed record NationalProjectStartPreview(
+    NationalProjectDef? Definition,
+    NationalProjectBalances Before,
+    NationalProjectBalances? After,
+    DateOnly? ExpectedCompletionDate,
+    string? RejectionReason,
+    bool CompletionRequiresSandbox = false)
+{
+    public bool CanStart => After != null && RejectionReason == null;
+}
 
 public sealed record ActiveNationalProject(
     string Id,
@@ -47,21 +65,37 @@ public static class NationalProjectCatalog
     public static readonly NationalProjectDef[] All =
     [
         new("proj_control_line", "精密控制件母机产线", "工业自主",
-            "竣工即完成国产替代 · 控制件 +2/日 · 工业品 +8/日", 900, 4000, 90, 1),
+            "竣工即完成国产替代 · 控制件 +2/日 · 工业品 +8/日", 900, 4000, 90, 1, ControlCost: 18),
         new("proj_elec_rail", "全国电气化干线铁路网", "能源交通",
-            "全国燃油基础日耗 −18/日 · 战时调运抗压增强", 1400, 5500, 120, 1),
+            "全国燃油基础日耗 −18/日 · 战时调运抗压增强", 1400, 5500, 120, 1, ControlCost: 24),
         new("proj_nw_oil", "西北与东北能源基地扩产", "能源自主",
             "国内自主产油 +32/日 · 显著降低海运封锁风险", 1200, 6000, 150, 1),
         new("proj_deep_ports", "深水枢纽港群扩建", "海运外贸",
             "海运原油与海外回运吞吐 +28/日 · 港务财政 +15/日", 1000, 4500, 100, 2),
         new("proj_urban_grid", "百城电网与民生转岗工程", "社会民生",
-            "民生覆盖目标 +6% · 就业目标 +4% · 竣工满意度 +3.0", 800, 5000, 90, 4),
+            "民生覆盖目标 +6% · 就业目标 +4% · 竣工满意度 +3.0", 800, 5000, 90, 4, ControlCost: 18),
         new("proj_fleet_dock", "现代海空编队综合修造坞", "国防保障",
             "空闲编队整备恢复翻倍 · 军费耗油 −6/日", 1300, 5000, 110, 3)
     ];
 
     public static NationalProjectDef? Find(string id) =>
         All.FirstOrDefault(p => p.Id == id);
+
+    public static bool IsCivilianInvestment(string id) =>
+        id is "proj_control_line" or "proj_elec_rail" or "proj_urban_grid";
+
+    public static string CostSummary(NationalProjectDef def) =>
+        $"工业品 {def.GoodsCost:N0} · 财政 {def.TreasuryCost:N0}"
+        + (def.ControlCost > 0 ? $" · 控制件 {def.ControlCost:N0}" : "");
+
+    public static string? MissingResources(GrandCampaignState state, NationalProjectDef def)
+    {
+        var shortages = new List<string>();
+        if (state.Goods < def.GoodsCost) shortages.Add($"工业品缺 {def.GoodsCost - state.Goods:N0}");
+        if (state.Treasury < def.TreasuryCost) shortages.Add($"财政缺 {def.TreasuryCost - state.Treasury:N0}");
+        if (state.ControlUnits < def.ControlCost) shortages.Add($"控制件缺 {def.ControlCost - state.ControlUnits:N0}");
+        return shortages.Count == 0 ? null : string.Join(" · ", shortages);
+    }
 }
 
 public sealed record GrandDayFlow(
@@ -73,7 +107,37 @@ public sealed record GrandDayFlow(
     int MaritimeFuelImport,
     int DomesticControlOutput,
     int OverseasOilExtract = 0,
-    int OverseasGoodsExtract = 0);
+    int OverseasGoodsExtract = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    GrandStorageMovement? Storage = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    GrandCivilEconomyDetails? CivilDetails = null)
+{
+    // Historic saves without storage reconciliation retain their original displayed estimates.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int StoredFuelDelta => Storage?.Fuel ?? FuelDelta;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int StoredControlDelta => Storage?.Control ?? ControlDelta;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int StoredGoodsDelta => Storage?.Goods ?? GoodsDelta;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int StoredTreasuryDelta => Storage?.Treasury ?? TreasuryDelta;
+}
+
+/// <summary>Measured inputs used by that settlement, not extra fees or observed district services.
+/// Control demand remains aggregate: no verified civilian maintenance share is known.</summary>
+public sealed record GrandCivilEconomyDetails(
+    int ControlImports, int CombinedControlDemand,
+    int RegionalFuelInput, int RegionalGoodsInput, int RegionalGrainInput, int RegionalTreasuryInput,
+    int PurchaseAidPlannedExpense, int RetrainingPlannedExpense,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? EmploymentRevenue = null);
+
+public sealed record GrandStorageMovement(int Fuel, int Control, int Goods, int Treasury)
+{
+    public static int Overflow(int planned, int realized) => Math.Max(0, planned - realized);
+    public static int Unmet(int planned, int realized) => Math.Max(0, realized - planned);
+}
 
 public sealed record GrandCampaignState(
     bool Active,
@@ -105,7 +169,11 @@ public sealed record GrandCampaignState(
     string[]? CompletedProjectIds = null,
     string[]? CompletedProjects = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string[]? AppliedDecisionChoices = null)
+    string[]? AppliedDecisionChoices = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    GrandCivilDailyLedgerPoint[]? RecentCivilLedger = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    GrandScoreDay[]? RecentScores = null)
 {
     public double Satisfaction => SatisfactionPermille / 100.0;
     public bool Reached1949End => Date >= new DateOnly(1949, 12, 31);
@@ -161,6 +229,12 @@ public static class GrandProjectCatalog
 /// GDD 03/06 7-nation coalition pressure, GDD 07 livelihood &amp; treasury, and GDD 05 dynamic
 /// condition-gated world history into a single deterministic integer daily simulation.
 /// </summary>
+// These are the actual current long-campaign closing limits, not inferred service capacity.
+public static class GrandStockLimits
+{
+    public const int Fuel = 80000, Goods = 50000, Grain = 30000, Control = 2000, Treasury = 999999;
+}
+
 public static class GrandCampaignEngine
 {
     public static readonly DateOnly GrandEndDate = new(1949, 12, 31);
@@ -176,10 +250,8 @@ public static class GrandCampaignEngine
         var gov = IndustrySocietyEngine.EvaluateSession(session);
 
         int initControl = Math.Max(30, gov.Supply.EndStock + 50);
-        int initTreasury = Math.Max(8000, gov.City.RemainingCash + 15000);
-        int coverage = Math.Clamp(gov.City.Sold * 100 / 9000, 60, 100);
-        int emp = Math.Clamp(gov.City.EndPaidJobs * 100 / 80, 50, 100);
-        bool subDone = gov.ActiveSupplyPlan.Project == SupplyProjectKind.Domestic && w.Day >= 61;
+        var (initTreasury, coverage, emp) = CityHandover.From(gov.City);
+        var handover = SupplyHandover.At(gov.ActiveSupplyPlan, gov.Supply, w.Day);
 
         var startDate = w.CurrentDate;
         var initEvent = new GrandHistoryEvent(
@@ -209,8 +281,9 @@ public static class GrandCampaignEngine
             HouseholdCoveragePct: coverage,
             EmploymentPct: emp,
             MilitaryReadinessPct: 100,
-            DomesticSubstitutionProgress: subDone ? 100 : (gov.ActiveSupplyPlan.Project == SupplyProjectKind.Domestic ? 65 : 20),
-            SubstitutionComplete: subDone,
+            DomesticSubstitutionProgress: handover.Progress,
+            SubstitutionComplete: handover.Producing,
+            // Legacy balance/scoring marker. Use GrandSupplyRecord for elapsed days.
             TotalShortageDays: w.FirstSupplyGap != null ? 1 : 0,
             CoalitionStageIndex: (int)dip.Coalition.Stage,
             WorldOrderTitle: "东亚新局萌芽期",
@@ -226,12 +299,13 @@ public static class GrandCampaignEngine
         TheaterTopology map,
         int days,
         bool stopOnMajorEvent = false,
-        Func<int, int, bool, (int Fuel, int Goods, bool MajorEvent, WorldMapState Map)>? settleOperations = null, bool pauseForDecision = false)
+        Func<int, int, bool, IReadOnlyList<TradeDelivery>, (int Fuel, int Goods, bool MajorEvent, WorldMapState Map)>? settleOperations = null, bool pauseForDecision = false)
     {
         if (!state.Active || days <= 0 || (pauseForDecision && state.PendingDecision != null)) return state;
 
         var cur = state;
         var tradeMap = session.WorldMap;
+        var deliveries = new List<TradeDelivery>();
         bool sandbox = session.StrategyDirective.Mode == VictoryMode.Sandbox;
         var theater = TheaterMapEngine.EvaluateSession(session, map);
         var dip = DiplomacyEngine.EvaluateSession(session);
@@ -242,7 +316,7 @@ public static class GrandCampaignEngine
         bool ssBlocked = session.TheaterDirective.BlockedZones?.Contains("SS") ?? false;
         bool theaterReachable = theater.ActiveRoute.Reachable;
         bool ecGridTight = theater.ChinaGrids.Any(g => g.ZoneId == "EC" && g.EffectiveMargin < 10);
-        bool domesticProject = gov.ActiveSupplyPlan.Project == SupplyProjectKind.Domestic;
+        bool domesticProject = SupplyHandover.At(gov.ActiveSupplyPlan, gov.Supply, session.World.Day).Started;
         bool barterProject = gov.ActiveSupplyPlan.Project == SupplyProjectKind.Trade;
         bool electricRail = session.World.ActiveContract == "rail" || gov.Directive.EffectiveCity.ElectricTransit;
         bool pledgeStance = session.Disclosures.Any(d => d.Stance == DiplomaticStance.Pledge)
@@ -262,6 +336,8 @@ public static class GrandCampaignEngine
 
         var chronicle = new List<GrandHistoryEvent>(cur.Chronicle);
         var yearly = new List<GrandYearlyPoint>(cur.YearlyHistory);
+        var recentScores = new Queue<GrandScoreDay>(GrandSatisfaction.Read(cur) == null ? [] : cur.RecentScores!);
+        var recentCivil = new Queue<GrandCivilDailyLedgerPoint>((cur.RecentCivilLedger ?? []).TakeLast(GrandCivilDailyLedger.MaxRetainedDays));
         var triggered = new HashSet<string>(cur.TriggeredEventIds, StringComparer.Ordinal);
         var activeProjects = new List<ActiveNationalProject>(cur.ActiveProjects ?? []);
         var completedProjects = new HashSet<string>(cur.CompletedProjectIds ?? [], StringComparer.Ordinal);
@@ -278,7 +354,7 @@ public static class GrandCampaignEngine
         bool hasModernOccupiedGov = appliedChoices.Contains("gov_modern_integrate");
         bool hasFarEastOverlandOil = appliedChoices.Contains("open_far_east_line");
         bool hasFinancialClearing = appliedChoices.Contains("lead_standard") || appliedChoices.Contains("shanghai_clearing");
-        bool bankUndercapitalized = gov.Bank.FinalState.Capital < 0;
+        int bankDrag = BankClearingTrial.DailyFiscalCost(gov.Bank);
         bool balancedHarvest = gov.Harvest.UnpressedBeans == 0;
         int theaterMaxFlow = theater.NetworkFlow?.TotalMaxCapacity ?? (theaterReachable ? 3500 : 0);
         bool shanghaiPortCongested = theater.MajorPorts.Any(p => p.ZoneId == "EC" && p.Congested);
@@ -292,6 +368,8 @@ public static class GrandCampaignEngine
             day++;
             date = date.AddDays(1);
             int eventsBefore = chronicle.Count;
+            int openingScore = sat;
+            int openingFuel = fuel, openingControl = control, openingGoods = goods, openingGrain = grain, openingTreasury = treasury;
 
             // 0. Advance Active National Engineering Projects
             for (int pi = activeProjects.Count - 1; pi >= 0; pi--)
@@ -350,12 +428,11 @@ public static class GrandCampaignEngine
                 EvaluateOverseasYield(atlas, tradeMap, esBlocked, ssBlocked, hasPortProj, hasModernOverseasOil);
             var devBonus = RegionDevelopmentEngine.EvaluateNationalBonus(atlas, tradeMap);
             var polMods = NationalPolicyEngine.EvaluateModifiers(tradeMap);
-            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(atlas, tradeMap, esBlocked && ssBlocked);
-            bool payTradeBarter = tradeFlow.ActiveDealCount > 0 && (tradeFlow.GoodsOut == 0 || goods >= tradeFlow.GoodsOut);
-            int tradeFuelIn = payTradeBarter ? tradeFlow.FuelIn : 0;
-            int tradeGrainIn = payTradeBarter ? tradeFlow.GrainIn : 0;
-            int tradeGoodsOut = payTradeBarter ? tradeFlow.GoodsOut : 0;
-            int tradeTreasuryIn = payTradeBarter ? tradeFlow.TreasuryIn : 0;
+            deliveries.Clear();
+            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(atlas, tradeMap, esBlocked && ssBlocked,
+                goods, GrandStockLimits.Fuel - fuel, GrandStockLimits.Grain - grain, deliveries);
+            int tradeFuelIn = tradeFlow.FuelIn, tradeGrainIn = tradeFlow.GrainIn;
+            int tradeGoodsOut = tradeFlow.GoodsOut, tradeTreasuryIn = tradeFlow.TreasuryIn;
             int worldCoalitionCount = tradeMap?.CoalitionMembers?.Length ?? 0;
             int worldAtWarCount = tradeMap != null ? WorldMapEngine.GetAtWarNations(tradeMap).Length : 0;
 
@@ -383,8 +460,9 @@ public static class GrandCampaignEngine
             int milGoods = (milMobilized == 1 ? 14 : 4) + garrisonGoods;
 
             int fuelDelta = domesticFuel + seaFuelImport + overseasOil - baseFuelDemand - milFuel;
-            fuel = Math.Clamp(fuel + fuelDelta, 0, 80000);
-            bool fuelShort = fuel == 0 && fuelDelta < 0;
+            // T16: an exactly fulfilled request may leave an empty warehouse.
+            bool fuelShort = fuel + fuelDelta < 0;
+            fuel = Math.Clamp(fuel + fuelDelta, 0, GrandStockLimits.Fuel);
             if (fuelShort) shortageDays++;
 
             // Completing domestic substitution (7/d) sustains even 1942+ mobilized defense demand (4+2+1=7/d)
@@ -392,15 +470,16 @@ public static class GrandCampaignEngine
             int tradeControlIn = barterProject && coalIdx < (int)CoalitionStage.TradeRestrictions && !ssBlocked ? 2 : 0;
             int controlDemand = 4 + (milMobilized == 1 ? 2 : 0) + (date.Year >= 1942 ? 1 : 0);
             int controlDelta = domControlOut + tradeControlIn - controlDemand;
-            control = Math.Clamp(control + controlDelta, 0, 2000);
+            bool controlShort = control + controlDelta < 0;
+            control = Math.Clamp(control + controlDelta, 0, GrandStockLimits.Control);
 
-            int goodsOut = Math.Max(8, (control > 0 ? 50 : 32) + Math.Min(36, yearsElapsed * 3) + (hasCtrlProj ? 8 : 0) + overseasGoods + devBonus.DailyGoods + polMods.DailyGoodsDelta);
+            int goodsOut = Math.Max(8, (controlShort ? 32 : 50) + Math.Min(36, yearsElapsed * 3) + (hasCtrlProj ? 8 : 0) + overseasGoods + devBonus.DailyGoods + polMods.DailyGoodsDelta);
             // A partner adds demand, subject to production and domestic commitments.
             int goodsExport = Math.Min(Math.Min(goodsOut / 2, partners * 5), Math.Max(0, goods + goodsOut - milGoods - 16 - tradeGoodsOut));
             int goodsDelta = goodsOut - goodsExport - milGoods - 16 - tradeGoodsOut;
-            goods = Math.Clamp(goods + goodsDelta, 0, 50000);
+            goods = Math.Clamp(goods + goodsDelta, 0, GrandStockLimits.Goods);
 
-            var orders = settleOperations?.Invoke(fuel, goods, hasDockProj) ?? default;
+            var orders = settleOperations?.Invoke(fuel, goods, hasDockProj, deliveries) ?? default;
             if (orders.Map != null)
             {
                 tradeMap = orders.Map;
@@ -412,38 +491,46 @@ public static class GrandCampaignEngine
             fuelDelta -= orders.Fuel;
             goodsDelta -= orders.Goods;
 
-            grain = Math.Clamp(grain + (balancedHarvest ? 24 : 22) + devBonus.DailyGrain + tradeGrainIn + polMods.DailyGrainBonus - 18, 0, 30000);
+            int grainDelta = (balancedHarvest ? 24 : 22) + devBonus.DailyGrain + tradeGrainIn + polMods.DailyGrainBonus - 18;
+            grain = Math.Clamp(grain + grainDelta, 0, GrandStockLimits.Grain);
 
-            int taxRev = 148 + goodsExport * 4 + (emp - 50) * 2 + (subDone ? 12 : 0) + (hasPortProj ? 15 : 0) + (hasFinancialClearing ? 24 : 0) + devBonus.DailyTreasury + tradeTreasuryIn + polMods.DailyTreasuryBonus;
+            // Urban completions have already affected employment. Weekly gains apply after tax.
+            int taxableEmployment = emp;
+            int employmentRevenue = (taxableEmployment - 50) * 2;
+            int taxRev = 148 + goodsExport * 4 + employmentRevenue + (subDone ? 12 : 0) + (hasPortProj ? 15 : 0) + (hasFinancialClearing ? 24 : 0) + devBonus.DailyTreasury + tradeTreasuryIn + polMods.DailyTreasuryBonus;
             int modernUpkeep = Math.Min(65, yearsElapsed * 5);
-            int welfareSpend = (gov.Directive.EffectiveCity.PurchaseAid ? 34 : 0)
-                + (gov.Directive.EffectiveCity.JobRetraining ? 14 : 0);
-            int bankDrag = bankUndercapitalized ? 12 : 0;
+            var (aidSpend, retrainingSpend) = CityPolicyComparison.DailyPlan(gov.Directive.EffectiveCity);
+            int welfareSpend = aidSpend + retrainingSpend;
             int govSpend = 112 + modernUpkeep + welfareSpend + milMobilized * 34 + bankDrag;
             int treasuryDelta = taxRev - govSpend;
-            treasury = Math.Clamp(treasury + treasuryDelta, 0, 999999);
+            treasury = Math.Clamp(treasury + treasuryDelta, 0, GrandStockLimits.Treasury);
 
-            lastFlow = new GrandDayFlow(fuelDelta, controlDelta, goodsDelta, treasuryDelta, milFuel, seaFuelImport, domControlOut, overseasOil, overseasGoods);
+            lastFlow = new GrandDayFlow(fuelDelta, controlDelta, goodsDelta, treasuryDelta, milFuel, seaFuelImport, domControlOut, overseasOil, overseasGoods,
+                new GrandStorageMovement(fuel - openingFuel, control - openingControl, goods - openingGoods, treasury - openingTreasury),
+                new GrandCivilEconomyDetails(tradeControlIn, controlDemand, devBonus.DailyFuel, devBonus.DailyGoods,
+                    devBonus.DailyGrain, devBonus.DailyTreasury, aidSpend, retrainingSpend, employmentRevenue));
 
+            int afterWorks = sat;
+            int? weeklyTarget = null;
             // 3. Weekly Livelihood, Military Readiness & Diplomatic Evolution
             if (day % 7 == 0)
             {
-                if (fuelShort || control == 0)
+                if (fuelShort || controlShort)
                 {
                     coverage = Math.Max(45, coverage - 3);
-                    readiness = Math.Max(40, readiness - (control == 0 ? 4 : 2));
+                    readiness = Math.Max(40, readiness - (controlShort ? 4 : 2));
                     sat = Math.Max(1500, sat - 45);
                 }
                 else
                 {
-                    int targetCov = Math.Min(100, (gov.Directive.EffectiveCity.JobRetraining && gov.Directive.EffectiveCity.PurchaseAid ? 98 : 84) + (hasUrbanProj ? 6 : 0));
-                    int targetEmp = Math.Min(98, 94 + (hasUrbanProj ? 4 : 0));
-                    if (coverage < targetCov) coverage = Math.Min(targetCov, coverage + 1);
-                    if (emp < targetEmp && (gov.Directive.EffectiveCity.JobRetraining || hasUrbanProj)) emp = Math.Min(targetEmp, emp + 1);
+                    var targets = WeeklyLivelihoodTargets.For(gov.Directive.EffectiveCity, hasUrbanProj);
+                    if (coverage < targets.Coverage) coverage++;
+                    if (targets.Employment is int targetEmp && emp < targetEmp) emp++;
                     if (readiness < 100 && goods > 500) readiness = Math.Min(100, readiness + (hasDockProj ? 4 : 2));
 
                     int baseEqSat = coverage >= 95 ? 9550 : coverage >= 84 ? 8550 : 7200;
                     int eqSat = Math.Clamp(baseEqSat - Math.Max(0, crisis - 20) * 18 - coalIdx * 130, 2800, 9750);
+                    weeklyTarget = eqSat;
                     if (sat < eqSat) sat = Math.Min(eqSat, sat + 10);
                     else if (sat > eqSat) sat = Math.Max(eqSat, sat - 8);
                 }
@@ -494,6 +581,18 @@ public static class GrandCampaignEngine
                     newPromptArrived = true;
                 }
             }
+
+            // Capture the actual finished day before a later player command. No replay of
+            // historical dates, and no post-command overwrite. Bounded rolling window.
+            if (recentScores.Count == 7) recentScores.Dequeue();
+            recentScores.Enqueue(new(day, openingScore, afterWorks, sat, weeklyTarget,
+                day % 7 == 0 && fuelShort, day % 7 == 0 && controlShort));
+            var movement = lastFlow.Storage!;
+            recentCivil.Enqueue(new GrandCivilDailyLedgerPoint(day, date, fuel, goods, grain, control, treasury, sat,
+                fuelDelta, movement.Fuel, goodsDelta, movement.Goods, grainDelta, grain - openingGrain,
+                controlDelta, movement.Control, treasuryDelta, movement.Treasury, domControlOut, tradeControlIn, controlDemand,
+                new(coverage, taxableEmployment, emp, employmentRevenue, aidSpend, retrainingSpend)));
+            if (recentCivil.Count > GrandCivilDailyLedger.MaxRetainedDays) recentCivil.Dequeue();
 
             // Record annual snapshot on Dec 31
             if (date.Month == 12 && date.Day == 31)
@@ -557,7 +656,9 @@ public static class GrandCampaignEngine
             ActiveProjects: activeProjects.ToArray(),
             CompletedProjectIds: completedProjects.Order(StringComparer.Ordinal).ToArray(),
             CompletedProjects: completedGrandProjects.Order(StringComparer.Ordinal).ToArray(),
-            AppliedDecisionChoices: appliedChoices.Count > 0 ? appliedChoices.Order(StringComparer.Ordinal).ToArray() : null);
+            AppliedDecisionChoices: appliedChoices.Count > 0 ? appliedChoices.Order(StringComparer.Ordinal).ToArray() : null,
+            RecentCivilLedger: recentCivil.Count > 0 ? recentCivil.ToArray() : null,
+            RecentScores: recentScores.Count > 0 ? recentScores.ToArray() : null);
 
         void AddEvent(string id, string era, string title, string cause, string impact, bool isAlert = false)
         {
@@ -598,7 +699,7 @@ public static class GrandCampaignEngine
             Treasury = state.Treasury - proj.TreasuryCost,
             Goods = state.Goods - proj.GoodsCost,
             Fuel = state.Fuel - proj.FuelCost,
-            ControlUnits = Math.Clamp(state.ControlUnits + proj.ControlBonus, 0, 2000),
+            ControlUnits = Math.Clamp(state.ControlUnits + proj.ControlBonus, 0, GrandStockLimits.Control),
             DomesticSubstitutionProgress = nextSub,
             SubstitutionComplete = nextSubDone,
             SatisfactionPermille = Math.Clamp(state.SatisfactionPermille + proj.SatisfactionBonus, 1500, 9900),
@@ -610,36 +711,54 @@ public static class GrandCampaignEngine
         return (nextState, proj);
     }
 
-    public static (bool Ok, GrandCampaignState NextState, string Message) StartNationalProject(
-        GrandCampaignState state, string projectId)
+    public static NationalProjectStartPreview PreviewNationalProject(
+        GrandCampaignState state, string projectId, bool allowAfter1949 = true)
     {
-        if (!state.Active)
-            return (false, state, "请先进入 1936–1949 大战略阶段后再立项国家工程。");
         var def = NationalProjectCatalog.Find(projectId);
+        var before = NationalProjectBalances.From(state);
+        NationalProjectStartPreview Reject(string reason) => new(def, before, null, null, reason);
+        if (!state.Active)
+            return Reject("请先进入 1936–1949 大战略阶段后再立项国家工程。");
+        if (!allowAfter1949 && state.Reached1949End)
+            return Reject("已到达 1949 年底，切入沙盒后可继续建设。");
         if (def == null)
-            return (false, state, $"未知国家工程编号：{projectId}");
+            return Reject($"未知国家工程编号：{projectId}");
         if (state.HasProject(projectId))
-            return (false, state, $"「{def.Name}」已竣工投产，无需重复立项。");
+            return Reject($"「{def.Name}」已竣工投产，无需重复立项。");
         if (state.IsProjectActive(projectId))
-            return (false, state, $"「{def.Name}」已在施工队列中。");
-        var active = state.ActiveProjects ?? [];
-        if (active.Length >= NationalProjectCatalog.MaxConcurrentProjects)
-            return (false, state, $"同时施工的国家工程已达上限（{NationalProjectCatalog.MaxConcurrentProjects}/{NationalProjectCatalog.MaxConcurrentProjects}）。");
-        if (state.Goods < def.GoodsCost)
-            return (false, state, $"工业品不足：立项「{def.Name}」需 {def.GoodsCost:N0} 件（当前 {state.Goods:N0} 件）。");
-        if (state.Treasury < def.TreasuryCost)
-            return (false, state, $"国家财政不足：立项「{def.Name}」需 {def.TreasuryCost:N0}（当前 {state.Treasury:N0}）。");
+            return Reject($"「{def.Name}」已在施工队列中。");
+        if ((state.ActiveProjects?.Length ?? 0) >= NationalProjectCatalog.MaxConcurrentProjects)
+            return Reject($"同时施工的国家工程已达上限（{NationalProjectCatalog.MaxConcurrentProjects}/{NationalProjectCatalog.MaxConcurrentProjects}）。");
+        if (NationalProjectCatalog.MissingResources(state, def) is { } missing)
+            return Reject($"立项「{def.Name}」资源不足：{missing}。");
 
+        var after = new NationalProjectBalances(before.Goods - def.GoodsCost,
+            before.Treasury - def.TreasuryCost, before.ControlUnits - def.ControlCost);
+        var completion = state.Date.AddDays(def.DurationDays);
+        return new(def, before, after, completion, null,
+            !allowAfter1949 && completion > GrandEndDate);
+    }
+
+    public static (bool Ok, GrandCampaignState NextState, string Message) StartNationalProject(
+        GrandCampaignState state, string projectId, bool allowAfter1949 = true)
+    {
+        var preview = PreviewNationalProject(state, projectId, allowAfter1949);
+        if (!preview.CanStart)
+            return (false, state, preview.RejectionReason!);
+        var def = preview.Definition!;
+        var active = state.ActiveProjects ?? [];
+        var after = preview.After!;
         var nextActive = active.Append(new ActiveNationalProject(def.Id, def.Name, state.Day, def.DurationDays, 0)).ToArray();
         var log = new GrandHistoryEvent(
             state.Day, state.Date, $"{state.Date.Year} 工程立项",
             $"《开工建设：{def.Name}》",
-            $"拨付工业品 {def.GoodsCost:N0} 件、财政 {def.TreasuryCost:N0}，预计工期 {def.DurationDays} 日。",
+            $"拨付 {NationalProjectCatalog.CostSummary(def)}，预计工期 {def.DurationDays} 日。",
             def.BenefitSummary, false);
         var next = state with
         {
-            Goods = state.Goods - def.GoodsCost,
-            Treasury = state.Treasury - def.TreasuryCost,
+            Goods = after.Goods,
+            Treasury = after.Treasury,
+            ControlUnits = after.ControlUnits,
             ActiveProjects = nextActive,
             Chronicle = state.Chronicle.Append(log).ToArray()
         };
@@ -755,10 +874,10 @@ public static class GrandCampaignEngine
         var choice = prompt.Choices.SingleOrDefault(c => c.Id == choiceId)
             ?? throw new ArgumentException($"未知的决策选项 {choiceId}");
 
-        int nextFuel = Math.Clamp(state.Fuel + choice.FuelDelta, 0, 80000);
-        int nextGoods = Math.Clamp(state.Goods + choice.GoodsDelta, 0, 50000);
-        int nextCtrl = Math.Clamp(state.ControlUnits + choice.ControlDelta, 0, 2000);
-        int nextTreas = Math.Clamp(state.Treasury + choice.TreasuryDelta, 0, 999999);
+        int nextFuel = Math.Clamp(state.Fuel + choice.FuelDelta, 0, GrandStockLimits.Fuel);
+        int nextGoods = Math.Clamp(state.Goods + choice.GoodsDelta, 0, GrandStockLimits.Goods);
+        int nextCtrl = Math.Clamp(state.ControlUnits + choice.ControlDelta, 0, GrandStockLimits.Control);
+        int nextTreas = Math.Clamp(state.Treasury + choice.TreasuryDelta, 0, GrandStockLimits.Treasury);
         int nextTrust = Math.Clamp(state.Trust + choice.TrustDelta, 0, 100);
         int nextCrisis = Math.Clamp(state.Crisis + choice.CrisisDelta, 0, 100);
         int nextCoal = Math.Clamp(state.CoalitionStageIndex + choice.CoalitionDelta, 0, 7);

@@ -14,6 +14,10 @@ public sealed record DayReport(int Day, DateOnly Date, Stock[] Stocks, Shipment[
     int FuelDemand, int FuelOutput, int GoodsOutput, int PowerMargin, bool Electric, int Planted,
     int Trust, int Crisis, decimal Satisfaction, int Waiting)
 {
+    public int NetChange(Cargo item, string? site = null, string? reference = null) =>
+        Entries.Where(e => e.Item == item && (site == null || e.Site == site) &&
+            (reference == null || e.Ref == reference)).Sum(e => e.Change);
+
     public Stock At(string id) => Stocks.Single(n => n.Id == id);
     public int StoredGrain => Stocks.Sum(n => n.Grain);
     public int DomesticTransit(Cargo cargo) => Transit.Where(b => !b.Imported && b.Cargo==cargo).Sum(b=>b.Amount);

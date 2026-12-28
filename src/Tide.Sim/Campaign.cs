@@ -12,6 +12,7 @@ public sealed partial class Campaign
     public Stock[] Stocks => warehouses.Values.Select(w=>w.Read()).ToArray();
     public Shipment[] InTransit => transit.ToArray();
     public string? ActiveContract => signed?.Id;
+    public TradeDelivery[] LastTradeDeliveries { get; private set; } = [];
     public int FleetBusyThrough { get; private set; }
     public FleetDuty? FleetAt(int day) => day > 0 && day <= FleetBusyThrough
         ? new FleetDuty(rescue ? "S2" : "S1", FleetBusyThrough) : null;
@@ -22,7 +23,17 @@ public sealed partial class Campaign
     public int TotalFuelGap => totalFuelGap;
     public int? FirstFuelGap => firstFuelGap;
     public int? FirstSupplyGap => firstSupplyGap;
+    private bool legacyLowPeriod;
+    public SupplyCouncil? Council { get; private set; }
+    public SowingTrace? Sowing { get; private set; }
+    public SeasonSupplyFailures? SupplyFailures { get; private set; }
     public decimal Satisfaction => satisfaction;
+    private readonly Queue<SeasonSatisfaction> recentSatisfaction = new(7);
+    public SeasonSatisfaction[] RecentSatisfaction() => recentSatisfaction.ToArray();
+    public decimal? LastSatisfactionChange { get; private set; }
+    // Read by the forecast branch immediately after Step. Not persisted or replayed.
+    internal int LastPowerSupply { get; private set; }
+    internal TrafficFuelCheck LastTrafficCheck { get; private set; }
     public bool Rescued => rescue;
     public DateOnly CurrentDate => Day == 0 ? Scenario.Start : Date;
     private Rules R => Scenario.Rules;
@@ -80,7 +91,8 @@ public sealed partial class Campaign
 
     public DayReport Step(DayPolicy? policy = null) => Step(policy, null);
 
-    internal DayReport Step(DayPolicy? policy, Action? settleOperations, WorldMapState? map = null)
+    internal DayReport Step(DayPolicy? policy, Action? settleOperations, WorldMapState? map = null,
+        WorldAtlas? atlas = null, bool seaBlockaded = false)
     {
         if (Complete) throw new InvalidOperationException("本期已封账");
         policy ??= new();
@@ -92,7 +104,7 @@ public sealed partial class Campaign
         Day++;
         entries.Add(new(Phase.Morning,"CN",$"第 {Day} 日"));
         Orders(map);
-        var devBonus = map != null ? RegionDevelopmentEngine.EvaluateNationalBonus(WorldAtlas.Default, map) : default;
+        var devBonus = map != null ? RegionDevelopmentEngine.EvaluateNationalBonus(atlas ?? WorldAtlas.Default, map) : default;
         var polMods = map != null ? NationalPolicyEngine.EvaluateModifiers(map) : default;
         var supply = Produce(policy, devBonus.PowerMwBonus + polMods.PowerMwBonus);
         if (devBonus.HasAny)
@@ -139,37 +151,33 @@ public sealed partial class Campaign
                 if (addGr > 0) Move(Phase.Production, Farm, Cargo.Grain, addGr, "保供政策增粮", "POL");
             }
         }
-        if (map != null)
+        LastTradeDeliveries = [];
+        if (map?.ActiveTradeDeals is { Length: > 0 })
         {
-            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(WorldAtlas.Default, map);
-            if (tradeFlow.ActiveDealCount > 0)
-            {
-                bool canPayBarter = tradeFlow.GoodsOut == 0 || Factory.Available(Cargo.Goods) >= tradeFlow.GoodsOut;
-                if (canPayBarter)
-                {
-                    if (tradeFlow.GoodsOut > 0)
-                        Move(Phase.Consumption, Factory, Cargo.Goods, -tradeFlow.GoodsOut, "对外易货出口", "TRD");
-                    if (tradeFlow.FuelIn > 0)
-                    {
-                        int addF = Math.Min(tradeFlow.FuelIn, Port.Space(Cargo.Fuel));
-                        if (addF > 0) Move(Phase.Arrival, Port, Cargo.Fuel, addF, "双边石油商路", "TRD");
-                    }
-                    if (tradeFlow.GrainIn > 0)
-                    {
-                        int addGr = Math.Min(tradeFlow.GrainIn, Farm.Space(Cargo.Grain));
-                        if (addGr > 0) Move(Phase.Arrival, Farm, Cargo.Grain, addGr, "双边粮贸进口", "TRD");
-                    }
-                }
-            }
+            var deliveries = new List<TradeDelivery>();
+            var tradeFlow = WorldMapEngine.EvaluateDailyTradeFlow(atlas ?? WorldAtlas.Default, map,
+                seaBlockaded, Factory.Available(Cargo.Goods), Port.Space(Cargo.Fuel), Farm.Space(Cargo.Grain), deliveries);
+            LastTradeDeliveries = deliveries.ToArray();
+            if (tradeFlow.GoodsOut > 0)
+                Move(Phase.Consumption, Factory, Cargo.Goods, -tradeFlow.GoodsOut, "对外易货出口", "TRD");
+            if (tradeFlow.FuelIn > 0)
+                Move(Phase.Arrival, Port, Cargo.Fuel, tradeFlow.FuelIn, "双边石油商路", "TRD");
+            if (tradeFlow.GrainIn > 0)
+                Move(Phase.Arrival, Farm, Cargo.Grain, tradeFlow.GrainIn, "双边粮贸进口", "TRD");
+            if (tradeFlow.PausedCount > 0)
+                entries.Add(new(Phase.Arrival, "CN", $"{tradeFlow.PausedCount} 条商路因库存或运力暂停，未扣工业品", Ref: "TRD"));
         }
         var demand = Math.Max(10, R.Refining + Scenario.NetBudget(Day,supply.Electric) - polMods.DailyFuelSaving);
         var grainGap = 0;
         foreach(var site in Scenario.Nodes.Where(n=>n.Ration>0))
             grainGap += Consume(warehouses[site.Id],Cargo.Grain,site.Ration,"居民口粮");
+        LastTrafficCheck = new(Day, Port.Held, Port.Available(Cargo.Fuel), demand);
         var fuelGap = Consume(Port,Cargo.Fuel,demand,"基础交通");
         if (Day==R.SowDay)
         {
-            planted = Math.Min(R.FarmDemand,Farm.Total(Cargo.Fuel));
+            // GDD 01 §5.5 expires reservations after morning consumption, never before it.
+            if (Sowing is { } trace && Farm.Held > 0) Sowing = trace with { FarmHeldAtSowing = Farm.Held };
+            planted = Math.Min(R.FarmDemand,Farm.Available(Cargo.Fuel));
             Move(Phase.Consumption,Farm,Cargo.Fuel,-planted,"春耕播种","AG-01");
             foreach(var warehouse in warehouses.Values) warehouse.Release(warehouse.Held);
             queue.RemoveAll(o=>o.Item==Cargo.Fuel);
@@ -188,15 +196,36 @@ public sealed partial class Campaign
         totalFuelGap+=fuelGap;
         if(fuelGap>0) firstFuelGap??=Day;
         bool supplied = grainGap==0 && fuelGap==0 && supply.CivilGap==0;
-        if(!supplied) firstSupplyGap??=Day;
+        if (!supplied)
+        {
+            // Old saves may know when the first failure happened without knowing the count.
+            // Never turn their remaining partial history into a full-season total.
+            if (firstSupplyGap == null) SupplyFailures = new(0, 0, 0, 0, grainGap, supply.CivilGap, fuelGap);
+            firstSupplyGap ??= Day;
+            if (SupplyFailures is { } known)
+                SupplyFailures = known with
+                {
+                    Days = known.Days + 1,
+                    GrainDays = known.GrainDays + (grainGap > 0 ? 1 : 0),
+                    PowerDays = known.PowerDays + (supply.CivilGap > 0 ? 1 : 0),
+                    FuelDays = known.FuelDays + (fuelGap > 0 ? 1 : 0)
+                };
+        }
         int foodDemand = Scenario.Nodes.Sum(n=>n.Ration);
-        decimal delta = supplied ? .05m : -4m*grainGap/Math.Max(1,foodDemand)
-            -3m*supply.CivilGap/R.CivilPower -2m*fuelGap/demand;
-        if(Day==R.SowDay) delta-=8m*(R.FarmDemand-planted)/R.FarmDemand;
-        if(Day==R.RescueDay+2 && rescue) delta+=2;
-        if(devBonus.DailySatisfactionPermille > 0) delta += devBonus.DailySatisfactionPermille / 100m;
-        if(polMods.DailySatisfactionPermille != 0) delta += polMods.DailySatisfactionPermille / 100m;
-        satisfaction = Math.Round(Math.Clamp(satisfaction+delta,0m,100m),2,MidpointRounding.AwayFromZero);
+        var factors = new SeasonSatisfaction(Day, satisfaction, satisfaction,
+            supplied ? .05m : 0m, -4m * grainGap / Math.Max(1, foodDemand),
+            -3m * supply.CivilGap / R.CivilPower, -2m * fuelGap / demand,
+            Day == R.SowDay ? -R.SowingPenalty(planted) : 0,
+            Day == R.RescueDay + 2 && rescue ? 2 : 0,
+            Math.Max(0, devBonus.DailySatisfactionPermille) / 100m, polMods.DailySatisfactionPermille / 100m);
+        satisfaction = SeasonSatisfaction.Close(satisfaction, factors.Raw);
+        LastSatisfactionChange = satisfaction - factors.Before;
+        if (recentSatisfaction.Count == 7) recentSatisfaction.Dequeue();
+        var close = factors with { After = satisfaction };
+        recentSatisfaction.Enqueue(close);
+        if (legacyLowPeriod) legacyLowPeriod = satisfaction < 65m;
+        else Council = SupplyCouncil.Observe(Council, close, grainGap, supply.CivilGap, fuelGap,
+            Day == R.SowDay ? Math.Max(0, R.FarmDemand - planted) : 0);
         entries.Add(new(Phase.Summary,"CN",supplied?"基础供应足额":"基础供应短缺"));
         return Latest = new DayReport(Day,Date,Stocks,transit.ToArray(),entries.ToArray(),
             supply.CivilGap,grainGap,fuelGap,totalFuelGap,firstFuelGap,firstSupplyGap,demand,
@@ -270,6 +299,7 @@ public sealed partial class Campaign
         {
             int sowingTarget=Math.Min(Plan.Reserve??R.FarmDemand,Port.Available(Cargo.Fuel));
             Port.Hold(sowingTarget);
+            Sowing = new(sowingTarget);
             if(sowingTarget>0) Enqueue("AG-01","S","A",Cargo.Fuel,sowingTarget,Plan.ViaFactory?0:2,true);
             if(Plan.ExtraGrain>0) Enqueue("EXTRA","A","S",Cargo.Grain,Plan.ExtraGrain,0,false);
             entries.Add(new(Phase.Orders,"S",$"春耕预留 {sowingTarget}",Cargo.Fuel,0,"AG-01"));
@@ -280,6 +310,7 @@ public sealed partial class Campaign
     private Supply Produce(DayPolicy policy, int powerBonus = 0)
     {
         int power=(policy.Power??R.Power)+powerBonus, remaining=power;
+        LastPowerSupply = power;
         int Draw(int requested)
         {
             var used=Math.Min(remaining,requested);
@@ -311,7 +342,8 @@ public sealed partial class Campaign
     public CampaignSnapshot CaptureSnapshot() => new(
         Plan, Day, FleetBusyThrough, signed?.Id, trust, crisis, planted, totalFuelGap,
         nextBatch, nextOrder, firstFuelGap, firstSupplyGap, satisfaction, rescue,
-        Stocks, transit.ToArray(), PendingFreight, Latest);
+        Stocks, transit.ToArray(), PendingFreight, Latest, SupplyFailures, Sowing,
+        recentSatisfaction.Count == 0 ? null : RecentSatisfaction(), Council, legacyLowPeriod);
 
     public static Campaign FromSnapshot(Scenario scenario, CampaignSnapshot snapshot)
     {
@@ -337,11 +369,41 @@ public sealed partial class Campaign
         campaign.nextOrder = snapshot.NextOrder;
         campaign.firstFuelGap = snapshot.FirstFuelGap;
         campaign.firstSupplyGap = snapshot.FirstSupplyGap;
+        if (snapshot.SupplyFailures is { } failures)
+        {
+            if (snapshot.FirstSupplyGap is not int first || first < 1 || first > snapshot.Day ||
+                failures.Days < 1 || failures.Days > snapshot.Day - first + 1 ||
+                !failures.Valid) throw new InvalidDataException("首季供应缺口统计与日期不符。");
+            campaign.SupplyFailures = failures;
+        }
+        if (snapshot.Sowing is { } sowing)
+        {
+            if (!sowing.Valid(snapshot.Day, scenario.Rules)) throw new InvalidDataException("春耕运输记录与日期不符。");
+            campaign.Sowing = sowing;
+        }
+        if (snapshot.Council is { } council)
+        {
+            if (!council.Valid(snapshot.Day)) throw new InvalidDataException("保供会与日结记录不符。");
+            campaign.Council = council;
+        }
+        if (snapshot.RecentSatisfaction is { } recent)
+        {
+            SeasonSatisfaction.Validate(recent, snapshot.Day, snapshot.Satisfaction);
+            foreach (var entry in recent) campaign.recentSatisfaction.Enqueue(entry);
+            campaign.LastSatisfactionChange = recent[^1].After - recent[^1].Before;
+        }
+        // A low-scoring old save cannot tell us when its alert first fired.
+        // Wait for recovery instead of inventing a meeting or duplicating it at 60.
+        campaign.legacyLowPeriod = snapshot.Council == null &&
+            (snapshot.Satisfaction < 60m || snapshot.LegacyLowPeriod && snapshot.Satisfaction < 65m);
         campaign.satisfaction = snapshot.Satisfaction;
         campaign.rescue = snapshot.Rescue;
         campaign.transit.Clear();
         campaign.transit.AddRange(snapshot.Transit);
         campaign.RestoreFreight(snapshot.Queue);
+        if (snapshot.Queue.Any(j => j.Item == Cargo.Fuel))
+            foreach (var source in campaign.warehouses.Values)
+                campaign.ReconcileFuelOrders(source);
         campaign.Latest = snapshot.Latest;
         return campaign;
     }
@@ -361,7 +423,7 @@ public sealed partial class Campaign
         return (trust, crisis);
     }
 
-    internal int AdjustFuelReserve(string siteId, int delta)
+    internal (int Held, string Affected) AdjustFuelReserve(string siteId, int delta)
     {
         if (!warehouses.TryGetValue(siteId, out var w))
             throw new ArgumentException($"未知国内仓库 {siteId}");
@@ -372,11 +434,11 @@ public sealed partial class Campaign
         }
         else if (delta < 0)
         {
-            int release = -delta;
-            if (w.Held < release) throw new InvalidOperationException("已预留燃油不足");
-            w.Release(release);
+            if (delta < -w.Held) throw new InvalidOperationException("已预留燃油不足");
+            w.Release(-delta);
+            return (w.Held, ReconcileFuelOrders(w));
         }
-        return w.Held;
+        return (w.Held, "");
     }
 }
 
@@ -385,4 +447,28 @@ public sealed record CampaignSnapshot(
     int Trust, int Crisis, int Planted, int TotalFuelGap,
     int NextBatch, int NextOrder, int? FirstFuelGap, int? FirstSupplyGap,
     decimal Satisfaction, bool Rescue, Stock[] Stocks, Shipment[] Transit,
-    FreightSnapshot[] Queue, DayReport? Latest);
+    FreightSnapshot[] Queue, DayReport? Latest,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    SeasonSupplyFailures? SupplyFailures = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    SowingTrace? Sowing = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    SeasonSatisfaction[]? RecentSatisfaction = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    SupplyCouncil? Council = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool LegacyLowPeriod = false);
+
+/// <summary>Count each failed day once even if multiple services were short.</summary>
+public sealed record SeasonSupplyFailures(int Days, int GrainDays, int PowerDays, int FuelDays,
+    int FirstGrain, int FirstPower, int FirstFuel)
+{
+    internal bool Valid => GrainDays >= 0 && PowerDays >= 0 && FuelDays >= 0 &&
+        GrainDays <= Days && PowerDays <= Days && FuelDays <= Days && (long)GrainDays + PowerDays + FuelDays >= Days &&
+        FirstGrain >= 0 && FirstPower >= 0 && FirstFuel >= 0 &&
+        (FirstGrain > 0 || FirstPower > 0 || FirstFuel > 0) &&
+        (FirstGrain == 0 || GrainDays > 0) && (FirstPower == 0 || PowerDays > 0) && (FirstFuel == 0 || FuelDays > 0);
+
+    internal string FirstCause => string.Join("、", new[] { FirstGrain > 0 ? "口粮" : null,
+        FirstPower > 0 ? "民电" : null, FirstFuel > 0 ? "基础交通" : null }.OfType<string>());
+}

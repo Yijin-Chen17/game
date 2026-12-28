@@ -7,7 +7,12 @@ public sealed record CheckpointRecord(
     DayPolicy ActivePolicy,
     long Sequence,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    WorldMapState? WorldMap = null);
+    WorldMapState? WorldMap = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    CivilCheckpoint? Civil = null);
+
+// Captured at the checkpoint boundary, before later same-evening UI acknowledgments.
+public sealed record CivilCheckpoint(GovernanceDirective Directive, string[] ResolvedEventIds);
 
 public sealed record SessionSnapshot(
     long BranchId,
@@ -58,6 +63,37 @@ public sealed class CampaignSession
     public WorldDayAdvanceResult? LastWorldDayResult { get; private set; }
     public Revision CurrentRevision => new(BranchId, World.Day, World.Day == 0 ? Phase.Morning : Phase.Summary, Sequence);
     public IReadOnlyList<CommittedCommand> CommandLog => commandLog;
+    // Resolve original unshipped jobs from accepted commands, including inherited orders
+    // after a fork. A transfer or scheduled grain train is never a fresh manual request.
+    public FreightSnapshot[] PendingManualFreight => World.PendingFreight.Where(job =>
+        !Campaign.SystemFreightCode(job.Order) && commandLog.Any(c =>
+            c.Day == job.Created && c.Envelope.Kind == CommandKind.ScheduleFreight &&
+            c.Envelope.Payload is var p && p.OrderCode == job.Order && p.Origin == job.Origin &&
+            p.Target == job.Target && p.Cargo == job.Item && p.Amount >= job.Left))
+        .OrderBy(job => job.Id).ToArray();
+
+    public string NextManualFreightCode()
+    {
+        var used = commandLog.Where(c => c.Envelope.Kind == CommandKind.ScheduleFreight)
+            .Select(c => c.Envelope.Payload.OrderCode).ToHashSet();
+        foreach (var job in World.PendingFreight) used.Add(job.Order);
+        foreach (var train in World.InTransit) used.Add(train.Order);
+        int n = 1;
+        while (used.Contains($"MAN-{n}")) n++;
+        return $"MAN-{n}";
+    }
+
+    private bool HasBankPosting(CommittedCommand c) =>
+        c.Envelope.Kind == CommandKind.SetGovernanceOrder && c.Receipt.Clearing is { } posting &&
+        c.Receipt.RequestId == c.Envelope.RequestId && c.Receipt.Status == ReceiptStatus.Accepted &&
+        LookupBankReceipt(c.Envelope.RequestId) == posting;
+
+    public RequestId? LatestBankOrder => commandLog.LastOrDefault(HasBankPosting)?.Envelope.RequestId;
+
+    // Ordered by accepted command, including inherited postings up to the branch checkpoint.
+    public RequestId[] BankOrderHistory() => commandLog.Where(HasBankPosting).Select(c => c.Envelope.RequestId).ToArray();
+    public BankPosting? LookupBankReceipt(RequestId order) =>
+        receipts.TryGetValue(order, out var r) && r.Status == ReceiptStatus.Accepted ? r.Clearing : null;
     public IReadOnlyList<DayReport> History => history;
     public IReadOnlyList<CheckpointRecord> Checkpoints => checkpoints.Values.OrderBy(c => c.Day).ToArray();
     public IReadOnlyList<DisclosurePlan> Disclosures => disclosures;
@@ -164,7 +200,8 @@ public sealed class CampaignSession
         if (WorldMap != null)
         {
             attachedAtlas = WorldAtlas.Default;
-            WorldMap = WorldMap with { CurrentDay = StrategicDay, Fleet = World.FleetAt(StrategicDay) };
+            WorldMap = WorldMapEngine.RefreshTradeTerms(attachedAtlas,
+                WorldMap with { CurrentDay = StrategicDay, Fleet = World.FleetAt(StrategicDay) });
         }
         commandLog.AddRange(snapshot.CommandLog);
         foreach (var r in snapshot.Receipts)
@@ -247,6 +284,7 @@ public sealed class CampaignSession
 
         // 3. Validate and apply atomically.
         var before = CurrentRevision;
+        var priorGovernance = GovernanceDirective;
         var (ok, reason, message) = TryApply(envelope);
         if (!ok)
         {
@@ -269,7 +307,9 @@ public sealed class CampaignSession
             after,
             message,
             hash,
-            World.Day);
+            World.Day,
+            envelope.Kind == CommandKind.SetGovernanceOrder
+                ? BankPosting.FromChange(StrategicDay, priorGovernance, GovernanceDirective) : null);
 
         receipts[envelope.RequestId] = receipt;
         if (envelope.Kind == CommandKind.StepGrandCampaign && commandLog.Count > 0
@@ -298,9 +338,10 @@ public sealed class CampaignSession
             if (WorldMap == null || GrandCampaign is { Active: true }) return;
             var fleet = World.FleetAt(World.Day);
             var map = WorldMap.Fleet == fleet ? WorldMap : WorldMap with { Fleet = fleet };
-            LastWorldDayResult = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, map, World.SupplyOperation);
+            LastWorldDayResult = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, map, World.SupplyOperation,
+                deliveries: World.LastTradeDeliveries);
             WorldMap = LastWorldDayResult.State;
-        }, WorldMap);
+        }, WorldMap, attachedAtlas, TradeSeaBlockaded);
         history.Add(report);
         MaybeRecordMilestoneCheckpoint();
         return report;
@@ -360,7 +401,10 @@ public sealed class CampaignSession
             var trimmedReceipts = trimmedLog.Select(c => c.Receipt).ToArray();
             var trimmedCheckpoints = checkpoints.Values.Where(c => c.Day <= cpDay).OrderBy(c => c.Day).ToArray();
             var trimmedResolved = resolvedEventDays.Where(d => d <= cpDay).Order().ToArray();
-            var trimmedIds = cpDay == 0 ? Array.Empty<string>() : resolvedEventIds.Order(StringComparer.Ordinal).ToArray();
+            var trimmedIds = cp.Civil?.ResolvedEventIds ?? LegacyAcknowledgments(cp);
+            var checkpointPolicy = cp.Civil?.Directive ?? trimmedLog
+                .LastOrDefault(c => c.Envelope.Kind == CommandKind.SetGovernanceOrder)?.Envelope.Payload.GovernanceDirective
+                ?? new GovernanceDirective();
             var trimmedDisclosures = disclosures.Where(d => d.Day <= cpDay).ToArray();
 
             var forkSnap = new SessionSnapshot(
@@ -381,7 +425,7 @@ public sealed class CampaignSession
                 trimmedIds,
                 trimmedDisclosures,
                 MilitaryDirective,
-                GovernanceDirective,
+                checkpointPolicy,
                 StrategyDirective,
                 TheaterDirective,
                 null,
@@ -396,8 +440,8 @@ public sealed class CampaignSession
             BranchId = newBranchId,
             ParentBranchId = BranchId,
             ParentSaveId = parentSaveId,
-            ForkDay = World.Day,
-            BranchLabel = string.IsNullOrWhiteSpace(label) ? $"分支 #{newBranchId}（自第 {World.Day} 日）" : label,
+            ForkDay = StrategicDay,
+            BranchLabel = string.IsNullOrWhiteSpace(label) ? $"分支 #{newBranchId}（自第 {StrategicDay} 日）" : label,
             NextRequestSequence = 0
         };
         var currentFork = new CampaignSession(Scenario, current, PackOrder);
@@ -419,6 +463,25 @@ public sealed class CampaignSession
             CommandKind.SetSowing => World.Day < r.ReserveDay,
             _ => true
         };
+    }
+
+    // Older saves have no acknowledgment timestamps. Retain only events whose
+    // opportunity to reply had ended before the saved evening.
+    private string[] LegacyAcknowledgments(CheckpointRecord cp)
+    {
+        var w = cp.World;
+        var rules = Scenario.Rules;
+        bool Earlier(string id) => id switch
+        {
+            "evt_shortage_alert" => w.FirstFuelGap < cp.Day,
+            "evt_rail_brief" => w.ActiveContract == "rail" && rules.SailDay + 3 < cp.Day,
+            "evt_arrival" => w.ActiveContract is "small" or "port" &&
+                Scenario.Deal(w.ActiveContract).Arrival.DayNumber - Scenario.Start.DayNumber + 1 < cp.Day,
+            "evt_sowing_result" => rules.SowDay < cp.Day,
+            "evt_crisis_note" => cp.Day >= rules.SailDay,
+            _ => w.Council is { } c && id == c.Id() && c.Day < cp.Day
+        };
+        return resolvedEventIds.Where(Earlier).Order(StringComparer.Ordinal).ToArray();
     }
 
     private void MaybeRecordMilestoneCheckpoint()
@@ -447,7 +510,8 @@ public sealed class CampaignSession
             World.CaptureSnapshot(),
             ActivePolicy,
             Sequence,
-            WorldMap);
+            WorldMap,
+            new CivilCheckpoint(GovernanceDirective, resolvedEventIds.Order(StringComparer.Ordinal).ToArray()));
     }
 
     public CommandReceipt EnterGrandCampaignMode(TheaterTopology map, string issuer = "player")
@@ -480,7 +544,8 @@ public sealed class CampaignSession
         var logs = new List<WorldOperationLog>();
         var current = WorldMap;
         var ticks = new List<WorldBattleTick>();
-        (int Fuel, int Goods, bool MajorEvent, WorldMapState Map) SettleOperations(int fuel, int goods, bool hasDock)
+        (int Fuel, int Goods, bool MajorEvent, WorldMapState Map) SettleOperations(
+            int fuel, int goods, bool hasDock, IReadOnlyList<TradeDelivery> deliveries)
         {
             int fuelUsed = 0, goodsUsed = 0;
             var step = WorldMapEngine.AdvanceOneDay(attachedAtlas ?? WorldAtlas.Default, current!, (_, cost) =>
@@ -489,7 +554,7 @@ public sealed class CampaignSession
                 fuelUsed += cost.Fuel;
                 goodsUsed += cost.Goods;
                 return true;
-            }, hasDock);
+            }, hasDock, deliveries);
             current = step.State;
             ticks.AddRange(step.Ticks);
             battles.AddRange(step.CompletedBattles);
@@ -587,7 +652,9 @@ public sealed class CampaignSession
          gc.CompletedProjects is { Length: > 0 } || gc.CompletedProjectIds is { Length: > 0 });
 
     public int StrategicDay => GrandCampaign is { Active: true } gc ? gc.Day : World.Day;
-    public WorldSupplyCost AvailableWorldSupply => GrandCampaign is { Active: true } gc
+    public bool TradeSeaBlockaded => TheaterDirective.BlockedZones is { } zones &&
+        zones.Contains("ES") && zones.Contains("SS");
+    public WorldSupplyCost AvailableWorldSupply => InContinuation && GrandCampaign is { Active: true } gc
         ? new(gc.Fuel, gc.Goods) : World.AvailableWorldSupply;
 
     private (bool Ok, RejectReason Reason, string Message) TryApply(CommandEnvelope envelope)
@@ -682,8 +749,8 @@ public sealed class CampaignSession
                     return (false, RejectReason.InvalidParameter, "需指定有效仓库及非零预留调整量。");
                 try
                 {
-                    int nowHeld = World.AdjustFuelReserve(p.SiteId, delta);
-                    return (true, RejectReason.None, $"{p.SiteId} 燃油预留 {(delta > 0 ? $"+{delta}" : delta.ToString())}（当前预留 {nowHeld}）");
+                    var (nowHeld, affected) = World.AdjustFuelReserve(p.SiteId, delta);
+                    return (true, RejectReason.None, $"{p.SiteId} 燃油预留 {(delta > 0 ? $"+{delta}" : delta.ToString())}（当前预留 {nowHeld}）{affected}");
                 }
                 catch (ArgumentException ex)
                 {
@@ -715,7 +782,10 @@ public sealed class CampaignSession
             case CommandKind.CancelFreight:
                 if (string.IsNullOrWhiteSpace(p.OrderCode))
                     return (false, RejectReason.InvalidParameter, "缺少待撤回运单编号。");
-                var (canceled, released) = World.CancelManualFreight(p.OrderCode);
+                var manual = PendingManualFreight.LastOrDefault(j => j.Order == p.OrderCode);
+                if (manual == null)
+                    return (false, RejectReason.NotFound, $"未找到可撤回的手动单 {p.OrderCode}。计划车、已发车和换乘批次不可撤回。");
+                var (canceled, released) = World.CancelManualFreight(manual.Id);
                 if (canceled == 0)
                     return (false, RejectReason.NotFound, $"未找到待发运单 {p.OrderCode}（已发车批次不可撤回）。");
                 return (true, RejectReason.None, released > 0
@@ -782,9 +852,12 @@ public sealed class CampaignSession
             case CommandKind.SetGovernanceOrder:
                 if (p.GovernanceDirective is not { } gDir)
                     return (false, RejectReason.InvalidParameter, "缺少工业与民生治理预案参数。");
+                if (!BankClearingTrial.Valid(gDir.BankBridge, gDir.BankWriteoff, gDir.BankRecap))
+                    return (false, RejectReason.InvalidParameter, "银行拆借、核销或出资额无效。");
+                if (gDir.BeanPlots is < 0 or > 100 || gDir.PressCapacity < 0)
+                    return (false, RejectReason.InvalidParameter, "豆田须在 0–100 块之间，压榨上限不能为负。");
                 var effCity = gDir.EffectiveCity;
-                int setupCost = (effCity.ElectricTransit ? 3500 : 0) + (effCity.JobRetraining ? 1800 : 0)
-                    + (effCity.PaymentDesk ? 400 : 0) + (effCity.PowerSaving ? 2500 : 0);
+                int setupCost = CityPolicyComparison.SetupCost(effCity);
                 if (setupCost > effCity.Budget)
                     return (false, RejectReason.InsufficientResource, $"民生工程启动费 {setupCost:N0} 超过预算上限 {effCity.Budget:N0}。");
                 GovernanceDirective = gDir;
@@ -891,7 +964,8 @@ public sealed class CampaignSession
                     return (false, RejectReason.InvalidParameter, "缺少国家工程编号。");
                 if (GrandCampaign is not { Active: true })
                     return (false, RejectReason.WindowClosed, "需进入 1936–1949 大战略阶段后方可立项国家工程。");
-                var (projOk, nextGc, projMsg) = GrandCampaignEngine.StartNationalProject(GrandCampaign, p.ProjectId);
+                var (projOk, nextGc, projMsg) = GrandCampaignEngine.StartNationalProject(GrandCampaign, p.ProjectId,
+                    allowAfter1949: StrategyDirective.Mode == VictoryMode.Sandbox);
                 if (!projOk) return (false, RejectReason.InsufficientResource, projMsg);
                 GrandCampaign = nextGc;
                 return (true, RejectReason.None, projMsg);
@@ -908,7 +982,7 @@ public sealed class CampaignSession
                 return (true, RejectReason.None, fAct.Message);
 
             case CommandKind.StartRegionBuild:
-                if (string.IsNullOrWhiteSpace(p.TargetRegionId) || p.BuildingKind is not RegionBuildingKind bKind)
+                if (string.IsNullOrWhiteSpace(p.TargetRegionId) || p.BuildingKind is not RegionBuildingKind bKind || !Enum.IsDefined(bKind))
                     return (false, RejectReason.InvalidParameter, "缺少政区建设参数。");
                 var bAtlas = attachedAtlas ?? WorldAtlas.Default;
                 var bState = CurrentOrNewMap(bAtlas);
@@ -938,10 +1012,14 @@ public sealed class CampaignSession
                 var (cbOk, cbNext, cbRefund, cbMsg) = RegionDevelopmentEngine.TryCancelBuild(
                     cbAtlas, cbState, StrategicDay, p.BuildId);
                 if (!cbOk) return (false, RejectReason.NotFound, cbMsg);
+                int returned;
                 if (InContinuation && GrandCampaign is { Active: true } gcCb)
-                    GrandCampaign = gcCb with { Goods = Math.Min(50000, gcCb.Goods + cbRefund) };
-                else
-                    World.RefundDevelopmentGoods(cbRefund);
+                {
+                    returned = Math.Min(GrandStockLimits.Goods - gcCb.Goods, cbRefund);
+                    GrandCampaign = gcCb with { Goods = gcCb.Goods + returned };
+                }
+                else returned = World.RefundDevelopmentGoods(cbRefund);
+                if (returned < cbRefund) cbMsg = $"建设已中止。仓库空间不足，实际退回 {returned} / {cbRefund} 件工业品。";
                 WorldMap = cbNext;
                 return (true, RejectReason.None, cbMsg);
 
@@ -951,7 +1029,7 @@ public sealed class CampaignSession
                 var (lawOk, lawNext, lawMsg) = NationalPolicyEngine.TrySetLaw(
                     lawState, StrategicDay, p.EconomyLaw, p.TradeLaw, p.ConscriptionLaw);
                 if (!lawOk) return (false, RejectReason.InsufficientResource, lawMsg);
-                WorldMap = lawNext;
+                WorldMap = WorldMapEngine.RefreshTradeTerms(lawAtlas, lawNext);
                 return (true, RejectReason.None, lawMsg);
 
             case CommandKind.EquipPolicyCard:
@@ -962,7 +1040,7 @@ public sealed class CampaignSession
                 var (cardOk, cardNext, cardMsg) = NationalPolicyEngine.TryEquipCard(
                     cardState, StrategicDay, p.PolicyCardId);
                 if (!cardOk) return (false, RejectReason.InsufficientResource, cardMsg);
-                WorldMap = cardNext;
+                WorldMap = WorldMapEngine.RefreshTradeTerms(cardAtlas, cardNext);
                 return (true, RejectReason.None, cardMsg);
 
             case CommandKind.StartNationalFocus:

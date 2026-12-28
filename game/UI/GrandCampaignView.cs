@@ -39,6 +39,7 @@ public sealed partial class GrandCampaignView : Panel
     public event Action<int, bool>? AdvanceRequested;
     public event Action<string>? DecisionChosen;
     public event Action<string>? ProjectStartRequested;
+    public event Action<CampaignSession, Revision>? UrbanTimingRequested;
     public event Action? OpenGrandEpilogueRequested;
     public event Action? EnableSandboxRequested;
     public event Action? SaveRequested;
@@ -88,11 +89,7 @@ public sealed partial class GrandCampaignView : Panel
             showProjectsTab = false;
             if (session != null) Bind(session);
         });
-        tabProjectsBtn = ThemeTokens.MakeButton(this, "国家战略工程 (0/6)", 294, 118, 268, 28, 12, font, () =>
-        {
-            showProjectsTab = true;
-            if (session != null) Bind(session);
-        });
+        tabProjectsBtn = ThemeTokens.MakeButton(this, "国家战略工程 (0/6)", 294, 118, 268, 28, 12, font, ShowProjects);
 
         ledgerPane = new Control { Position = new(22, 152), Size = new(540, 414) };
         AddChild(ledgerPane);
@@ -185,6 +182,12 @@ public sealed partial class GrandCampaignView : Panel
         qilinBrief.AddThemeColorOverride("font_color", isAlert ? ThemeTokens.Alert : ThemeTokens.Mint);
     }
 
+    public void ShowProjects()
+    {
+        showProjectsTab = true;
+        if (session != null) Bind(session);
+    }
+
     public void Bind(CampaignSession session)
     {
         this.session = session;
@@ -226,7 +229,8 @@ public sealed partial class GrandCampaignView : Panel
             trendWidget.Size = new(516, 170);
         }
 
-        metricsWidget.SetState(gc);
+        var supply = GrandSupplyRecord.Read(session.World, gc);
+        metricsWidget.SetState(gc, supply);
         RenderProjects(gc);
         var chartSeries = gc.YearlyHistory.ToList();
         if (chartSeries.Count > 0 && gc.Date.Year > chartSeries[^1].Year)
@@ -259,7 +263,7 @@ public sealed partial class GrandCampaignView : Panel
         else if (gc.Reached1949End)
         {
             qilinBrief.AddThemeColorOverride("font_color", ThemeTokens.Foreground);
-            qilinBrief.Text = $"十四年大战略里程碑已抵达（{gc.Date:yyyy-MM-dd}）：世界步入「{gc.WorldOrderTitle}」，满意度 {gc.Satisfaction:F2}、民生覆盖 {gc.HouseholdCoveragePct}%、累计断供 {gc.TotalShortageDays} 日。{(sandbox ? "沙盒模式下可继续推进至 1950 年代。" : "可点击上方「切入 1950+ 无限沙盒」继续自由演化。")}";
+            qilinBrief.Text = $"十四年大战略里程碑已抵达（{gc.Date:yyyy-MM-dd}）：世界步入「{gc.WorldOrderTitle}」，满意度 {gc.Satisfaction:F2}、民生覆盖 {gc.HouseholdCoveragePct}%、{supply.Breakdown}。{(sandbox ? "沙盒模式下可继续推进至 1950 年代。" : "可点击上方「切入 1950+ 无限沙盒」继续自由演化。")}";
         }
         else
         {
@@ -325,14 +329,13 @@ public sealed partial class GrandCampaignView : Panel
     private void RenderProjects(GrandCampaignState gc)
     {
         foreach (var child in projectsBox.GetChildren()) child.QueueFree();
-        int activeCount = gc.ActiveProjects?.Length ?? 0;
         foreach (var def in NationalProjectCatalog.All)
         {
             bool done = gc.HasProject(def.Id);
             var active = gc.ActiveProjects?.FirstOrDefault(p => p.Id == def.Id);
-            bool canAfford = gc.Goods >= def.GoodsCost && gc.Treasury >= def.TreasuryCost;
-            bool slotFree = activeCount < NationalProjectCatalog.MaxConcurrentProjects;
-            bool ended = gc.Reached1949End && session?.StrategyDirective.Mode != VictoryMode.Sandbox;
+            bool sandbox = session?.StrategyDirective.Mode == VictoryMode.Sandbox;
+            bool ended = gc.Reached1949End && !sandbox;
+            var preview = GrandCampaignEngine.PreviewNationalProject(gc, def.Id, allowAfter1949: sandbox);
 
             var card = new Panel { CustomMinimumSize = new(506, 56), Size = new(506, 56) };
             Color borderCol = done ? ThemeTokens.Mint : active != null ? ThemeTokens.GoldBright : ThemeTokens.BrassLine;
@@ -341,8 +344,15 @@ public sealed partial class GrandCampaignView : Panel
 
             ThemeTokens.MakeLabel(card, $"[{def.Category}] {def.Name}", 10, 5, 340, 18, 12,
                 done ? ThemeTokens.Mint : ThemeTokens.PaperLight, font);
-            ThemeTokens.MakeLabel(card, def.BenefitSummary, 10, 24, 360, 16, 10, ThemeTokens.Gold, font);
-            ThemeTokens.MakeLabel(card, $"造价：工业品 {def.GoodsCost:N0} · 财政 {def.TreasuryCost:N0} · 工期 {def.DurationDays} 日",
+            var benefit = ThemeTokens.MakeLabel(card, def.BenefitSummary, 10, 24, 360, 16, 10, ThemeTokens.Gold, font);
+            if (def.Id == "proj_urban_grid")
+            {
+                benefit.Text = "竣工时覆盖、就业各 +4 个百分点，满意度 +3.00（有上限）";
+                benefit.MouseFilter = MouseFilterEnum.Stop;
+                benefit.TooltipText = "竣工当日先增加覆盖和就业，上限分别为 100% 和 98%，满意度上限 99。\n" +
+                    "之后在供应达标的周结中，覆盖目标增加 6 个百分点（最高 100%），就业目标升至 98%。";
+            }
+            ThemeTokens.MakeLabel(card, $"{NationalProjectCatalog.CostSummary(def)} · {def.DurationDays}日",
                 10, 39, 360, 14, 9, ThemeTokens.Dim, font);
 
             string pid = def.Id;
@@ -356,6 +366,20 @@ public sealed partial class GrandCampaignView : Panel
             else if (active != null)
             {
                 ThemeTokens.MakeLabel(card, $"施工 {active.ProgressPct}% · 剩{active.DaysRemaining}日", 376, 10, 122, 18, 10, ThemeTokens.GoldBright, font, HorizontalAlignment.Center);
+                if (pid == "proj_urban_grid" && session is { InContinuation: true } source)
+                {
+                    var revision = source.CurrentRevision;
+                    bool training = source.GovernanceDirective.EffectiveCity.JobRetraining;
+                    var trial = ThemeTokens.MakeButton(card, training ? "试算停转岗" : "试算开转岗", 382, 29, 110, 23, 11, font,
+                        () => UrbanTimingRequested?.Invoke(source, revision));
+                    trial.Name = "ProjectUrbanTiming";
+                    var city = source.GovernanceDirective.EffectiveCity with { JobRetraining = !training };
+                    string? blocked = gc.PendingDecision != null ? "请先批复当前提案。" : ended ? "已到正式终点。" :
+                        CityPolicyComparison.SetupCost(city) > city.Budget ? "启动费超预算，请先在治理署调整。" : null;
+                    trial.Disabled = blocked != null;
+                    trial.TooltipText = blocked ?? $"预计 {gc.Date.AddDays(active.DaysRemaining):yyyy-MM-dd} 竣工。进入治理署比较立即调整与竣工后调整，只改转岗草案，不签发。";
+                    continue;
+                }
                 var bg = new ColorRect { Position = new(382, 34), Size = new(110, 6), Color = new Color("091b1f") };
                 card.AddChild(bg);
                 card.AddChild(new ColorRect { Position = new(382, 34), Size = new(110f * active.ProgressPct / 100f, 6), Color = ThemeTokens.GoldBright });
@@ -363,11 +387,21 @@ public sealed partial class GrandCampaignView : Panel
             else
             {
                 var btn = ThemeTokens.MakeButton(card, "立项开工", 392, 12, 104, 32, 11, font,
-                    () => ProjectStartRequested?.Invoke(pid), primary: canAfford && slotFree);
-                btn.Disabled = ended || !canAfford || !slotFree;
-                if (ended) { btn.Text = "沙盒开放"; btn.TooltipText = "转入沙盒后可继续建设"; }
-                else if (!slotFree) btn.TooltipText = "施工队列已满（最多同时 2 项）";
-                else if (!canAfford) btn.TooltipText = $"需要工业品 {def.GoodsCost:N0}、财政 {def.TreasuryCost:N0}";
+                    () => ProjectStartRequested?.Invoke(pid), primary: preview.CanStart);
+                btn.Name = $"Start_{pid}";
+                btn.Disabled = !preview.CanStart;
+                if (ended) btn.Text = "沙盒开放";
+                if (!preview.CanStart)
+                    btn.TooltipText = preview.RejectionReason!;
+                else if (NationalProjectCatalog.IsCivilianInvestment(pid))
+                {
+                    var after = preview.After!;
+                    btn.TooltipText = $"核对余额后确认 · 预计竣工 {preview.ExpectedCompletionDate:yyyy-MM-dd}\n"
+                        + $"工业品 {preview.Before.Goods:N0} → {after.Goods:N0} · 财政 {preview.Before.Treasury:N0} → {after.Treasury:N0}\n"
+                        + $"控制件 {preview.Before.ControlUnits:N0} → {after.ControlUnits:N0}"
+                        + (preview.CompletionRequiresSandbox ? " · 需转入沙盒完成" : "");
+                }
+                else btn.TooltipText = $"开工将立即拨付：{NationalProjectCatalog.CostSummary(def)}";
             }
         }
     }
@@ -404,23 +438,37 @@ internal sealed partial class GrandMetricsWidget : Control
         this.font = font;
         MouseFilter = MouseFilterEnum.Ignore;
     }
-    public void SetState(GrandCampaignState state) { gc = state; QueueRedraw(); }
+    private string supplyDays = "—";
+    public void SetState(GrandCampaignState state, GrandSupplyRecord record)
+    {
+        gc = state;
+        supplyDays = record.Count;
+        QueueRedraw();
+    }
 
     public override void _Draw()
     {
         if (gc == null) return;
         var f = gc.LastFlow;
-        string fuelSub = f.OverseasOilExtract > 0
-            ? $"日净 {f.FuelDelta:+0;-0;0} (海外+{f.OverseasOilExtract})"
-            : $"日净 {f.FuelDelta:+0;-0;0} (海+{f.MaritimeFuelImport})";
+        string Movement(int planned, int stored)
+        {
+            int excess = GrandStorageMovement.Overflow(planned, stored);
+            int unmet = GrandStorageMovement.Unmet(planned, stored);
+            return excess > 0 ? $"日实{stored:+0;-0;0} · 超仓{excess}"
+                : unmet > 0 ? $"日实{stored:+0;-0;0} · 缺{unmet}"
+                : $"日实{stored:+0;-0;0}";
+        }
+        string fuelSub = Movement(f.FuelDelta, f.StoredFuelDelta);
+        if (f.FuelDelta == f.StoredFuelDelta)
+            fuelSub += f.OverseasOilExtract > 0 ? $" (海外+{f.OverseasOilExtract})" : $" (海+{f.MaritimeFuelImport})";
         (string Label, string Val, string Delta, Color Col)[] cards =
         [
             ("战略燃油储备", $"{gc.Fuel:N0}", fuelSub, gc.Fuel > 2000 ? ThemeTokens.Gold : ThemeTokens.Alert),
-            ("精密控制件", $"{gc.ControlUnits:N0}", $"替代 {gc.DomesticSubstitutionProgress}% · 日{f.ControlDelta:+0;-0;0}", gc.SubstitutionComplete ? ThemeTokens.Mint : ThemeTokens.Amber),
-            ("工业品与财政", $"{gc.Goods:N0}件/{gc.Treasury:N0}", $"财政日{f.TreasuryDelta:+0;-0;0}", ThemeTokens.PaperLight),
+            ("精密控制件", $"{gc.ControlUnits:N0}", $"替代{gc.DomesticSubstitutionProgress}% · {Movement(f.ControlDelta, f.StoredControlDelta)}", gc.SubstitutionComplete ? ThemeTokens.Mint : ThemeTokens.Amber),
+            ("工业品与财政", $"{gc.Goods:N0}件/{gc.Treasury:N0}", $"财政{Movement(f.TreasuryDelta, f.StoredTreasuryDelta)}", ThemeTokens.PaperLight),
             ("民生覆盖 / 在岗", $"{gc.HouseholdCoveragePct}% / {gc.EmploymentPct}%", $"满意度 {gc.Satisfaction:F2}", gc.HouseholdCoveragePct >= 90 ? ThemeTokens.Mint : ThemeTokens.Amber),
             ("三军战备 / 耗油", $"{gc.MilitaryReadinessPct}%", $"日军耗 -{f.MilitaryFuelUpkeep} 油", gc.MilitaryReadinessPct >= 85 ? ThemeTokens.Mint : ThemeTokens.Alert),
-            ("外事联署 / 危机", DiplomacyEngine.StageLabel((CoalitionStage)gc.CoalitionStageIndex), $"危机 {gc.Crisis} · 缺供 {gc.TotalShortageDays}日", gc.CoalitionStageIndex >= 3 ? ThemeTokens.Alert : ThemeTokens.Mint)
+            ("外事联署 / 危机", DiplomacyEngine.StageLabel((CoalitionStage)gc.CoalitionStageIndex), $"危机 {gc.Crisis} · 缺供 {supplyDays}", gc.CoalitionStageIndex >= 3 ? ThemeTokens.Alert : ThemeTokens.Mint)
         ];
 
         for (int i = 0; i < cards.Length; i++)

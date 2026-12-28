@@ -262,7 +262,8 @@ public sealed record ActiveTradeDeal(
     int DailyFuelIn,
     int DailyGrainIn,
     int DailyGoodsOut,
-    int DailyTreasuryIn)
+    int DailyTreasuryIn,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int SettledDays = 0)
 {
     public bool IsTimed => ExpiresDay > 0;
     public int DaysRemaining(int currentDay) => ExpiresDay <= 0 ? 0 : Math.Max(0, ExpiresDay - currentDay);
@@ -273,7 +274,10 @@ public readonly record struct DailyTradeFlow(
     int GrainIn,
     int GoodsOut,
     int TreasuryIn,
-    int ActiveDealCount);
+    int ActiveDealCount,
+    int PausedCount = 0);
+
+public readonly record struct TradeDelivery(ActiveTradeDeal Deal, DailyTradeFlow Flow, string? PausedReason, bool Reduced);
 
 public sealed record UltimatumEvaluation(
     bool CanIssue,
@@ -999,14 +1003,16 @@ public static class WorldMapEngine
         {
             TradeDealKind.OilBarter => new ActiveTradeDeal(
                 $"tr_{day}_{targetCode}_oil", targetCode, kind, day, 0,
-                DailyFuelIn: Math.Clamp((16 + oilCap / 3) * multPct / 100, 18, allied ? 75 : 62),
+                // Cap the base shipment before bonuses. Two ordinary contracts together
+                // cannot eclipse the starting 100/day traffic deficit.
+                DailyFuelIn: Math.Clamp(16 + oilCap / 6, 18, 38) * multPct / 100,
                 DailyGrainIn: 0,
                 DailyGoodsOut: Math.Max(5, Math.Clamp(10 + oilCap / 16, 10, 18) * goodsDiscPct / 100),
                 DailyTreasuryIn: 6 * multPct / 100),
             TradeDealKind.GrainRawTrade => new ActiveTradeDeal(
                 $"tr_{day}_{targetCode}_grain", targetCode, kind, day, 0,
                 DailyFuelIn: 0,
-                DailyGrainIn: Math.Clamp((20 + nation.PopulationMillions / 10) * multPct / 100, 20, allied ? 60 : 50),
+                DailyGrainIn: Math.Clamp(20 + nation.PopulationMillions / 10, 20, 50) * multPct / 100,
                 DailyGoodsOut: Math.Max(4, 8 * goodsDiscPct / 100),
                 DailyTreasuryIn: 8 * multPct / 100),
             TradeDealKind.ForcedOilConcession => new ActiveTradeDeal(
@@ -1018,38 +1024,69 @@ public static class WorldMapEngine
             _ => new ActiveTradeDeal(
                 $"tr_{day}_{targetCode}_ind", targetCode, TradeDealKind.IndustrialTrade, day, 0,
                 DailyFuelIn: 0,
-                DailyGrainIn: Math.Clamp((6 + nation.PopulationMillions / 25) * multPct / 100, 6, allied ? 24 : 20),
+                DailyGrainIn: Math.Clamp(6 + nation.PopulationMillions / 25, 6, 20) * multPct / 100,
                 DailyGoodsOut: 0,
                 DailyTreasuryIn: 0) // Grand Campaign export revenue (+20/day per partner) is already settled via goodsExport * 4
         };
     }
 
-    public static DailyTradeFlow EvaluateDailyTradeFlow(WorldAtlas atlas, WorldMapState? state, bool seaBlockaded = false)
-    {
-        var deals = GetActiveTradeDeals(state);
-        if (state == null || deals.Length == 0) return default;
+    private static bool CanKeepDeal(ActiveTradeDeal deal, WorldDiplomaticStatus status) =>
+        status is WorldDiplomaticStatus.Allied or WorldDiplomaticStatus.TradePartner ||
+        (deal.Kind == TradeDealKind.ForcedOilConcession && status != WorldDiplomaticStatus.AtWar);
 
-        int fuel = 0, grain = 0, goods = 0, treasury = 0, active = 0;
+    // Recalculate ordinary treaties after laws, alliances, focuses or era changes. A concession
+    // has a fixed quantity and expiry. Never renew it when recomputing the other contracts.
+    internal static WorldMapState RefreshTradeTerms(WorldAtlas atlas, WorldMapState state)
+    {
+        if (state.ActiveTradeDeals is not { Length: > 0 } deals) return state;
+        var next = deals.Where(d => CanKeepDeal(d, state.NationRelations.GetValueOrDefault(d.NationCode))
+                && state.RegionControllers.ContainsValue(d.NationCode))
+            .Select(d => d.IsTimed ? d : BuildTradeDealOffer(atlas, state, d.StartDay, d.NationCode, d.Kind)
+                with { SettledDays = d.SettledDays })
+            .ToArray();
+        return deals.SequenceEqual(next) ? state : state with { ActiveTradeDeals = next.Length == 0 ? null : next };
+    }
+
+    // The saved route order is payment priority. An unaffordable shipment doesn't consume
+    // the remaining budget. Later cheaper shipments and no-cost imports can still arrive.
+    public static DailyTradeFlow EvaluateDailyTradeFlow(WorldAtlas atlas, WorldMapState? state,
+        bool seaBlockaded = false, int availableGoods = int.MaxValue, int fuelSpace = int.MaxValue,
+        int grainSpace = int.MaxValue, List<TradeDelivery>? deliveries = null)
+    {
+        if (state?.ActiveTradeDeals is not { Length: > 0 } deals) return default;
+        int fuel = 0, grain = 0, goods = 0, treasury = 0, active = 0, paused = 0;
+        int slots = GetMaxActiveTradeDeals(state);
+        int position = 0;
         foreach (var d in deals)
         {
-            var rel = state.NationRelations.GetValueOrDefault(d.NationCode, WorldDiplomaticStatus.Neutral);
-            if (rel == WorldDiplomaticStatus.AtWar) continue;
-            if (rel == WorldDiplomaticStatus.Embargoed && d.Kind != TradeDealKind.ForcedOilConcession) continue;
-            if (CountControlledRegions(atlas, state, d.NationCode) == 0) continue;
-
-            // Sea blockade halves maritime non-border trade deals (SOV/JPN_KOR/SEA_IND have overland links)
-            bool overland = d.NationCode is "SOV" or "FRA" ||
-                atlas.Regions.Any(r => GetRegionController(atlas, state, r.Id) == d.NationCode &&
-                    r.LandNeighbors.Any(nb => GetRegionController(atlas, state, nb) == PlayerNationCode));
-            int factor = seaBlockaded && !overland ? 40 : 100;
-
-            fuel += d.DailyFuelIn * factor / 100;
-            grain += d.DailyGrainIn * factor / 100;
-            goods += d.DailyGoodsOut * factor / 100;
-            treasury += d.DailyTreasuryIn * factor / 100;
+            bool reduced = seaBlockaded && !atlas.Regions.Any(r =>
+                GetRegionController(atlas, state, r.Id) == d.NationCode &&
+                r.LandNeighbors.Any(nb => GetRegionController(atlas, state, nb) == PlayerNationCode));
+            int pct = reduced ? 40 : 100;
+            int oil = d.DailyFuelIn * pct / 100, food = d.DailyGrainIn * pct / 100;
+            int cost = d.DailyGoodsOut * pct / 100, revenue = d.DailyTreasuryIn * pct / 100;
+            string? reason = !CanKeepDeal(d, state.NationRelations.GetValueOrDefault(d.NationCode)) ||
+                    !state.RegionControllers.ContainsValue(d.NationCode) ? "协定失效" :
+                d.IsTimed && state.CurrentDay >= d.ExpiresDay ? "已到期" :
+                position >= slots ? "超出商路上限" :
+                cost > availableGoods - goods ? "工业品不足" :
+                oil > fuelSpace - fuel ? "油库空间不足" :
+                food > grainSpace - grain ? "粮仓空间不足" : null;
+            position++;
+            if (reason != null)
+            {
+                paused++;
+                deliveries?.Add(new(d, default, reason, reduced));
+                continue;
+            }
+            fuel += oil;
+            grain += food;
+            goods += cost;
+            treasury += revenue;
             active++;
+            deliveries?.Add(new(d, new(oil, food, cost, revenue, 1), null, reduced));
         }
-        return new DailyTradeFlow(fuel, grain, goods, treasury, active);
+        return new DailyTradeFlow(fuel, grain, goods, treasury, active, paused);
     }
 
     public static UltimatumEvaluation EvaluateUltimatum(WorldAtlas atlas, WorldMapState state, string targetCode, string ultimatumKind)
@@ -1090,6 +1127,8 @@ public static class WorldMapEngine
                 return new(false, false, ratio, "非产油国", "对方缺少规模油田，无法施压能源特许。");
             if (rel == WorldDiplomaticStatus.Allied)
                 return new(false, false, ratio, "同盟国", "对战略同盟无需强压，直接签署石油易货即可享 +25% 加成。");
+            if (FindTradeDeal(state, targetCode) == null && GetActiveTradeDeals(state).Length >= GetMaxActiveTradeDeals(state))
+                return new(false, false, ratio, "商路已满", "请先中止一条商路，再要求能源特许。");
             if (FindTradeDeal(state, targetCode)?.Kind == TradeDealKind.ForcedOilConcession)
                 return new(false, false, ratio, "特许生效中", "当前已在执行能源特许供油。");
             int score = ratio * 14 + (deterred ? 32 : 0) + polUltBonus - (inCoal ? 25 : 0) - coalSize * 8;
@@ -1249,7 +1288,8 @@ public static class WorldMapEngine
             if (code == PlayerNationCode) continue;
             if (status is WorldDiplomaticStatus.Embargoed or WorldDiplomaticStatus.AtWar ||
                 !state.RegionControllers.ContainsValue(code)) partners.Remove(code);
-            else if (status is WorldDiplomaticStatus.TradePartner or WorldDiplomaticStatus.Allied) partners.Add(code);
+            else if ((status is WorldDiplomaticStatus.TradePartner or WorldDiplomaticStatus.Allied) &&
+                     FindTradeDeal(state, code) is { IsTimed: false }) partners.Add(code);
         }
         return partners.Count;
     }
@@ -1300,7 +1340,7 @@ public static class WorldMapEngine
         }
         var result = kind switch
         {
-            "trade" => ApplyTrade(atlas, state, day, targetCode, regionId),
+            "trade" => ApplyTradeDeal(atlas, state, day, targetCode, regionId, TradeDealKind.IndustrialTrade),
             "trade_oil" => ApplyTradeDeal(atlas, state, day, targetCode, regionId, TradeDealKind.OilBarter),
             "trade_grain" => ApplyTradeDeal(atlas, state, day, targetCode, regionId, TradeDealKind.GrainRawTrade),
             "cancel_trade" => ApplyCancelTrade(atlas, state, day, targetCode, regionId),
@@ -1318,7 +1358,7 @@ public static class WorldMapEngine
             "liberate_return" => ApplyLiberateReturn(atlas, state, day, targetCode, regionId),
             _ => Fail(state, $"未知全球行动指令：{actionKind}")
         };
-        return result.Success ? result : result with { State = previous };
+        return result.Success ? result with { State = RefreshTradeTerms(atlas, result.State) } : result with { State = previous };
     }
 
     public static WorldDayAdvanceResult AdvanceDay(WorldAtlas atlas, WorldMapState state, int newDay)
@@ -1340,7 +1380,8 @@ public static class WorldMapEngine
     }
 
     internal static WorldDayAdvanceResult AdvanceOneDay(WorldAtlas atlas, WorldMapState state,
-        Func<ActiveWorldOperation, WorldSupplyCost, bool>? supply = null, bool hasDock = false)
+        Func<ActiveWorldOperation, WorldSupplyCost, bool>? supply = null, bool hasDock = false,
+        IReadOnlyList<TradeDelivery>? deliveries = null)
     {
         int day = state.CurrentDay + 1;
         if (state.Fleet is { } duty && day > duty.ThroughDay) state = state with { Fleet = null };
@@ -1670,7 +1711,7 @@ public static class WorldMapEngine
             nextCompliance[reg.Id] = Math.Min(100, curC + (hasUnit ? 2 : 0) + (builtHere ? 10 : 0));
         }
 
-        var nextTradeDeals = MaintainTradeDealsOneDay(atlas, state, relations, opinions, controllers, day, newLogs, ref recentOps);
+        var nextTradeDeals = MaintainTradeDealsOneDay(atlas, state, relations, opinions, controllers, day, newLogs, ref recentOps, deliveries);
         var stateForBonus = state with { RegionControllers = controllers, RegionDevelopments = nextRegionDevs, PolicyState = nextPolicy ?? state.PolicyState };
         var devBonusNow = RegionDevelopmentEngine.EvaluateNationalBonus(atlas, stateForBonus);
         var polModsNow = NationalPolicyEngine.EvaluateModifiers(stateForBonus);
@@ -1906,7 +1947,7 @@ public static class WorldMapEngine
             Formations = UpdateIdleFormations(atlas, state with { RegionDevelopments = nextRegionDevs }, formations, controllers, nextOps, hasDock ? 2 : 1)
         };
 
-        return new WorldDayAdvanceResult(nextState, completedBattles.ToArray(), newReactions.ToArray(), newLogs.ToArray())
+        return new WorldDayAdvanceResult(RefreshTradeTerms(atlas, nextState), completedBattles.ToArray(), newReactions.ToArray(), newLogs.ToArray())
         {
             Ticks = ticks.ToArray(),
             CompletedBuildRegions = completedBuildRegions.ToArray()
@@ -1945,63 +1986,6 @@ public static class WorldMapEngine
         return null;
     }
 
-    private static WorldActionResult ApplyTrade(
-        WorldAtlas atlas, WorldMapState state, int day, string targetCode, string regionId)
-    {
-        var nation = atlas.FindNation(targetCode);
-        if (nation == null)
-            return Fail(state, $"未知目标国家：{targetCode}");
-        if (nation.Code == PlayerNationCode)
-            return Fail(state, "无法对现代中国自身发起对外商贸互惠指令。");
-
-        var currentStatus = state.NationRelations.GetValueOrDefault(nation.Code, WorldDiplomaticStatus.Neutral);
-        if (currentStatus == WorldDiplomaticStatus.AtWar)
-            return Fail(state, $"当前与 {nation.Name} 处于交战状态，须先停战议和方可签署商贸互惠。");
-
-        if (CountControlledRegions(atlas, state, nation.Code) == 0)
-            return Fail(state, "对方已无实控政区。归还领土后再商谈贸易。");
-        if (currentStatus == WorldDiplomaticStatus.Embargoed)
-            return Fail(state, "禁运期间不能签约。结束全部战争，待威胁低于 35、好感高于 -30 后恢复贸易。");
-        if (currentStatus is WorldDiplomaticStatus.TradePartner or WorldDiplomaticStatus.Allied)
-            return Fail(state, $"与 {nation.Name} 的协定仍有效，无需重复签约。");
-
-        var relations = Clone(state.NationRelations);
-        var opinions = Clone(state.NationOpinions);
-        var threat = CloneDictOrEmpty(state.NationThreat);
-        var notes = CloneDictOrEmpty(state.NationReactionNotes);
-
-        int oldOp = opinions.GetValueOrDefault(nation.Code, nation.InitialRelation);
-        int newOp = Math.Clamp(oldOp + 18, -100, 100);
-        opinions[nation.Code] = newOp;
-        threat[nation.Code] = Math.Max(0, threat.GetValueOrDefault(nation.Code, 0) - 8);
-        if (currentStatus != WorldDiplomaticStatus.Allied)
-            relations[nation.Code] = WorldDiplomaticStatus.TradePartner;
-        notes[nation.Code] = "双边商贸互惠生效";
-
-        var deals = GetActiveTradeDeals(state).ToList();
-        string dealNote = "";
-        if (!deals.Any(d => d.NationCode == nation.Code) && deals.Count < MaxActiveTradeDeals)
-        {
-            var offer = BuildTradeDealOffer(atlas, state, day, nation.Code, TradeDealKind.IndustrialTrade);
-            deals.Add(offer);
-            dealNote = $"（已开辟工业互惠商路：每日粮 +{offer.DailyGrainIn}、续局财政 +{offer.DailyTreasuryIn}）";
-        }
-
-        string summary = $"与 {nation.Name} 签署商贸互惠协定：双边关系升至 {newOp:+#;-#;0}，确立贸易伙伴地位。{dealNote}";
-        var log = new WorldOperationLog(day, PlayerNationCode, nation.Code, regionId, "商贸互惠", summary, false);
-        var next = state with
-        {
-            NationRelations = relations,
-            NationOpinions = opinions,
-            NationThreat = threat,
-            NationReactionNotes = notes,
-            ActiveTradeDeals = deals.Count > 0 ? deals.ToArray() : null,
-            RecentOps = AppendLog(state.RecentOps, log),
-            CurrentDay = Math.Max(state.CurrentDay, day)
-        };
-        return new WorldActionResult(true, next, summary, log);
-    }
-
     private static WorldActionResult ApplyTradeDeal(
         WorldAtlas atlas, WorldMapState state, int day, string targetCode, string regionId, TradeDealKind kind)
     {
@@ -2038,24 +2022,26 @@ public static class WorldMapEngine
         var notes = CloneDictOrEmpty(state.NationReactionNotes);
 
         int oldOp = opinions.GetValueOrDefault(nation.Code, nation.InitialRelation);
-        bool firstDeal = currentStatus == WorldDiplomaticStatus.Neutral;
-        int opGain = firstDeal ? 14 : 4;
+        // Only establishing a relationship grants goodwill. Replacing a route never farms it.
+        bool firstDeal = currentStatus == WorldDiplomaticStatus.Neutral && existing == null;
+        bool industrial = kind == TradeDealKind.IndustrialTrade;
+        int opGain = firstDeal ? (industrial ? 18 : 14) : 0;
         int newOp = Math.Clamp(oldOp + opGain, -100, 100);
         opinions[nation.Code] = newOp;
-        threat[nation.Code] = Math.Max(0, threat.GetValueOrDefault(nation.Code, 0) - (firstDeal ? 6 : 2));
+        threat[nation.Code] = Math.Max(0, threat.GetValueOrDefault(nation.Code, 0) - (firstDeal ? (industrial ? 8 : 6) : 0));
         if (currentStatus != WorldDiplomaticStatus.Allied)
             relations[nation.Code] = WorldDiplomaticStatus.TradePartner;
 
-        if (existing != null) deals.Remove(existing);
         var offer = BuildTradeDealOffer(atlas, state with { NationRelations = relations }, day, nation.Code, kind);
-        deals.Add(offer);
+        if (existing == null) deals.Add(offer);
+        else deals[deals.IndexOf(existing)] = offer;
 
-        string flowDesc = kind == TradeDealKind.OilBarter
-            ? $"每日以 {offer.DailyGoodsOut} 件工业品换取 +{offer.DailyFuelIn} 份燃油"
-            : $"每日以 {offer.DailyGoodsOut} 件工业品换取 +{offer.DailyGrainIn} 份主粮";
-        notes[nation.Code] = $"{TradeDealKindLabel(kind)}运行中（{flowDesc}）";
-
-        string summary = $"与 {nation.Name} 签署「{TradeDealKindLabel(kind)}」：{flowDesc}，好感升至 {newOp:+#;-#;0}。";
+        string flowDesc = industrial ? $"每日进口 {offer.DailyGrainIn} 份主粮"
+            : kind == TradeDealKind.OilBarter
+                ? $"每日用 {offer.DailyGoodsOut} 件工业品换取 {offer.DailyFuelIn} 份燃油"
+                : $"每日用 {offer.DailyGoodsOut} 件工业品换取 {offer.DailyGrainIn} 份主粮";
+        notes[nation.Code] = $"{TradeDealKindLabel(kind)}运行中";
+        string summary = $"与{nation.Name}签署「{TradeDealKindLabel(kind)}」，{flowDesc}，次日起结算。";
         var log = new WorldOperationLog(day, PlayerNationCode, nation.Code, regionId, TradeDealKindLabel(kind), summary, false);
         var next = state with
         {
@@ -2190,12 +2176,6 @@ public static class WorldMapEngine
         threat[targetCode] = 0;
         notes[targetCode] = "战略同盟生效（商路产出 +25%，永不加入反华联防）";
 
-        // Upgrade any active trade deal with this nation by +25%
-        var deals = GetActiveTradeDeals(state).Select(d =>
-            d.NationCode == targetCode && d.Kind != TradeDealKind.ForcedOilConcession
-                ? BuildTradeDealOffer(atlas, state with { NationRelations = relations }, d.StartDay, targetCode, d.Kind)
-                : d).ToArray();
-
         string summary = $"与 {nation.Name} 正式缔结「战略互助同盟」：双边商路产出提升 +25%，对方承诺永不加入对华联防！";
         var log = new WorldOperationLog(day, PlayerNationCode, targetCode, regionId, "缔结同盟", summary, false);
         var next = state with
@@ -2205,7 +2185,6 @@ public static class WorldMapEngine
             NationThreat = threat,
             NationReactionNotes = notes,
             CoalitionMembers = coalition.OrderBy(c => c, StringComparer.Ordinal).ToArray(),
-            ActiveTradeDeals = deals.Length > 0 ? deals : null,
             PolicyState = state.PolicyState != null ? state.PolicyState with { EraScore = state.PolicyState.EraScore + 10 } : null,
             RecentOps = AppendLog(state.RecentOps, log),
             CurrentDay = Math.Max(state.CurrentDay, day)
@@ -2438,9 +2417,10 @@ public static class WorldMapEngine
         {
             if (eval.WillYield)
             {
-                deals.RemoveAll(d => d.NationCode == targetCode);
+                int slot = deals.FindIndex(d => d.NationCode == targetCode);
                 var offer = BuildTradeDealOffer(atlas, state, day, targetCode, TradeDealKind.ForcedOilConcession);
-                deals.Add(offer);
+                if (slot < 0) deals.Add(offer);
+                else deals[slot] = offer;
                 opinions[targetCode] = Math.Clamp(opinions.GetValueOrDefault(targetCode) - 22, -100, 100);
                 threat[targetCode] = Math.Clamp(threat.GetValueOrDefault(targetCode) + 20, 0, 100);
                 deterred[targetCode] = day + ForcedConcessionDays;
@@ -2501,7 +2481,7 @@ public static class WorldMapEngine
         Dictionary<string, string> controllers,
         int day,
         List<WorldOperationLog> newLogs,
-        ref WorldOperationLog[] recentOps)
+        ref WorldOperationLog[] recentOps, IReadOnlyList<TradeDelivery>? deliveries)
     {
         var deals = state.ActiveTradeDeals;
         if (deals == null || deals.Length == 0) return null;
@@ -2511,8 +2491,7 @@ public static class WorldMapEngine
         {
             var rel = relations.GetValueOrDefault(d.NationCode, WorldDiplomaticStatus.Neutral);
             bool lostAll = !controllers.ContainsValue(d.NationCode);
-            bool terminated = rel == WorldDiplomaticStatus.AtWar || lostAll
-                || (rel == WorldDiplomaticStatus.Embargoed && d.Kind != TradeDealKind.ForcedOilConcession);
+            bool terminated = lostAll || !CanKeepDeal(d, rel);
             if (terminated)
             {
                 var natName = atlas.FindNation(d.NationCode)?.Name ?? d.NationCode;
@@ -2532,11 +2511,16 @@ public static class WorldMapEngine
                 continue;
             }
 
-            // Peaceful ongoing trade gradually builds mutual trust (+1 opinion every 10 days)
-            if (d.Kind != TradeDealKind.ForcedOilConcession && day % 10 == 0)
-                opinions[d.NationCode] = Math.Clamp(opinions.GetValueOrDefault(d.NationCode) + 1, -100, 100);
-
-            kept.Add(d);
+            // Map-only advances assume full deliveries. In a live campaign only paid
+            // shipments build trust, even across pauses, policy changes and saves.
+            var settled = d;
+            if (!d.IsTimed && (deliveries == null || deliveries.Any(r => r.Deal.Id == d.Id && r.PausedReason == null)))
+            {
+                settled = d with { SettledDays = d.SettledDays + 1 };
+                if (settled.SettledDays % 10 == 0)
+                    opinions[d.NationCode] = Math.Clamp(opinions.GetValueOrDefault(d.NationCode) + 1, -100, 100);
+            }
+            kept.Add(settled);
         }
         return kept.Count > 0 ? kept.ToArray() : null;
     }

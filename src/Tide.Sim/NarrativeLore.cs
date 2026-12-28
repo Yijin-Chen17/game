@@ -43,7 +43,7 @@ public sealed record GrandEpilogueReport(
     int EndTreasury,
     int EndControlUnits,
     double FinalSatisfaction,
-    int ShortageDays,
+    int? ShortageDays,
     string[] Chapters,
     GrandEpilogueBeastLine[] BeastFarewells,
     string Outlook1950s);
@@ -213,34 +213,35 @@ public static class NarrativeLore
         var completed = (gc.CompletedProjectIds ?? []).Select(id => NationalProjectCatalog.Find(id)?.Name ?? id)
             .Concat((gc.CompletedProjects ?? []).Except(gc.CompletedProjectIds ?? [], StringComparer.Ordinal)
                 .Select(id => GrandProjectCatalog.All.FirstOrDefault(p => p.Id == id)?.ShortName ?? id)).ToArray();
-        string headline = gc.TotalShortageDays == 0 && gc.Satisfaction >= 90
+        var supply = GrandSupplyRecord.Read(session.World, gc);
+        string headline = supply.Days == 0 && gc.Satisfaction >= 90
             ? $"《十四年零断供铸就盛世：{gc.WorldOrderTitle}》"
             : gc.CoalitionStageIndex >= (int)CoalitionStage.TradeRestrictions
                 ? "《风浪十四载，于重压与封锁中辟出新路》"
                 : $"《潮汐十余年：世界迈入「{gc.WorldOrderTitle}」》";
 
-        string verdict = gc.TotalShortageDays == 0 ? "时代典范" : gc.Satisfaction >= 75 ? "稳健立世" : "负重前行";
+        string verdict = supply.Days == 0 ? "时代典范" : gc.Satisfaction >= 75 ? "稳健立世" : "负重前行";
         string projNote = completed.Length > 0
-            ? $"期间主动落成 {completed.Length} 项国家级战略工程（{string.Join("、", completed)}），为后续数十年打下自主骨架。"
+            ? $"建成 {completed.Length} 项工程（{string.Join("、", completed)}）。"
             : gc.ActiveProjects is { Length: > 0 } active
                 ? $"仍有 {active.Length} 项工程在建，包括{active[0].Name}。"
-                : "期间主要依靠既有工业存量与外交周旋维持平衡，尚未开工大型新增国家工程。";
+                : "暂无国家工程竣工。";
 
         string[] chapters =
         [
-            "一、立足 1936（破局与续命）：1936 年元旦，上海港在空白的雷达屏幕与旧世界的汽笛声中接住了一整个现代国家。从《第一封回电》起，中枢以克制和实证化解了初潮断供与春耕争道，顺利将现代工业火种渡过首个冬季。",
-            $"二、经略十余载（耦合与自立）：至 {gc.Date:yyyy年M月}（第 {gc.Day:N0} 日），全国战略燃油储备达 {gc.Fuel:N0} 份，精密控制件{(gc.SubstitutionComplete ? "已完成全线国产替代" : $"替代进度 {gc.DomesticSubstitutionProgress}%")}（实存 {gc.ControlUnits:N0}），累计断供 {gc.TotalShortageDays} 日。{projNote}",
-            $"三、改写世界线（外事与秩序）：面对旧世界的猜测与试探，中国在多次重大历史节点做出独立抉择，使全球终局定格于「{gc.WorldOrderTitle}」。当前民生满意度 {gc.Satisfaction:F2}，财政结余 {gc.Treasury:N0}，国际信任 {gc.Trust}。",
-            "四、1950 年代前瞻：这段本不属于任何旧史书的十四年已经落卷，真正的现代工业文明正在新世纪的晨光中自主生长。"
+            $"一、1936 年的保供记录。{GrandSupplyRecord.SeasonSummary(session.World)}春耕窗口实际到位 {session.World.Planted:N0}/{session.Scenario.Rules.FarmDemand:N0} 份燃油。",
+            $"二、截至 {gc.Date:yyyy年M月}，{supply.Breakdown}。全国燃油 {gc.Fuel:N0} 份，控制件 {gc.ControlUnits:N0} 件，国产替代进度 {gc.DomesticSubstitutionProgress}%。{projNote}",
+            $"三、世界格局演变为「{gc.WorldOrderTitle}」。国际信任 {gc.Trust}，财政结余 {gc.Treasury:N0}，民生满意度 {gc.Satisfaction:F2}。",
+            $"四、下一季仍需跟进。民生覆盖率 {gc.HouseholdCoveragePct}%，在岗率 {gc.EmploymentPct}%，在建工程 {gc.ActiveProjects?.Length ?? 0} 项。"
         ];
 
         var farewells = new GrandEpilogueBeastLine[]
         {
             new(0, "麒麟", "国家协调委员会主席", "十四年来每一笔承诺都记在案头——幸不辱命，我们守住了这张总账。"),
             new(1, "精卫", "工业建设主管", gc.SubstitutionComplete ? "从今天起，没有任何旧世界的封锁能卡住我们的母机与轨道！" : "工业底座已稳，下一十年把剩余备件彻底收归国产。"),
-            new(2, "青鸟", "外交事务主管", $"世界终于不再把我们看作突然出现的异象，而是「{gc.WorldOrderTitle}」里无法忽视的对话者。"),
+            new(2, "青鸟", "外交事务主管", $"「{gc.WorldOrderTitle}」已成形。留给下一代的，还有信任。"),
             new(3, "白虎", "国防事务主管", gc.MilitaryReadinessPct >= 85 ? "三军完好，海路畅通——用实力止战，是我们送给这个时代最好的礼物。" : "虽然经历过艰苦消耗，但我们的防线始终屹立不倒。"),
-            new(4, "应龙", "农业与民生主管", $"百户覆盖 {gc.HouseholdCoveragePct}%、满意度 {gc.Satisfaction:F2}。稻香和灯火，就是我们穿过两个时代最想护住的东西。"),
+            new(4, "应龙", "农业与民生主管", $"覆盖 {gc.HouseholdCoveragePct}%，满意度 {gc.Satisfaction:F2}。田里的稻香和家里的灯火，都要守住。"),
             new(5, "白泽", "科研与档案总馆长", "旧年表已经合上，新的《潮汐档案》正在等你写下 1950 年代的第一行字。")
         };
 
@@ -251,6 +252,6 @@ public static class NarrativeLore
         return new GrandEpilogueReport(
             gc.WorldOrderTitle, headline, verdict,
             gc.Date.Year, gc.Day, gc.Fuel, gc.Treasury, gc.ControlUnits,
-            gc.Satisfaction, gc.TotalShortageDays, chapters, farewells, outlook);
+            gc.Satisfaction, supply.Days, chapters, farewells, outlook);
     }
 }

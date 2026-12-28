@@ -74,6 +74,11 @@ public sealed record ActiveRegionBuild(
 
 public readonly record struct RegionBuildCost(int Goods, int Fuel, int Days);
 
+// Shared pre-policy civilian model inputs. These are construction-rule additions,
+// not measured service output, local demand, or actual stored deltas.
+public readonly record struct CivilRegionalContribution(
+    int Fuel, int Goods, int Grain, int PowerMw, int Treasury, int FirstSeasonSatisfactionPermille);
+
 public readonly record struct NationalDevelopmentBonus(
     int DailyFuel,
     int DailyGoods,
@@ -256,10 +261,22 @@ public static class RegionDevelopmentEngine
         return reg.IndustryYield + dev.IndustryLevel * (15 * GetIndustryAffinityPct(reg) / 100);
     }
 
+    public static CivilRegionalContribution EvaluateCivilRegionalContribution(WorldRegionDef region, RegionDevelopmentState dev)
+    {
+        int fuel = dev.OilLevel > 0 ? dev.OilLevel * (12 * GetOilAffinityPct(region) / 100) + (dev.Prospected ? 4 : 0) : 0;
+        fuel += dev.PowerLevel > 0 ? dev.PowerLevel * 6 : 0;
+        int goods = dev.IndustryLevel > 0 ? dev.IndustryLevel * (10 * GetIndustryAffinityPct(region) / 100) : 0;
+        int grain = dev.GranaryLevel > 0 ? dev.GranaryLevel * (region.Id == "CHN_SOUTH" ? 22 : 18) : 0;
+        int power = dev.PowerLevel > 0 ? dev.PowerLevel * (region.Id == "CHN_SOUTH" ? 12 : 10) : 0;
+        int treasury = (dev.IndustryLevel > 0 ? dev.IndustryLevel * 12 : 0) + (dev.PowerLevel > 0 ? dev.PowerLevel * 6 : 0);
+        int sat = dev.GranaryLevel > 0 ? dev.GranaryLevel * 2 : 0;
+        return new(fuel, goods, grain, power, treasury, sat);
+    }
+
     public static NationalDevelopmentBonus EvaluateNationalBonus(WorldAtlas atlas, WorldMapState? state)
     {
         if (state?.RegionDevelopments == null || state.RegionDevelopments.Count == 0)
-            return new NationalDevelopmentBonus(0, 0, 0, 0, 0, 0, 0, 0, 0, BaseConcurrentBuildSlots);
+            return new NationalDevelopmentBonus(0, 0, 0, 0, 0, 0, 0, GetBuildSpeedBonusPct(state), 0, GetMaxBuildSlots(state));
 
         int fuel = 0, goods = 0, grain = 0, power = 0, treasury = 0, sat = 0, milCap = 0, totalLevels = 0, indLevels = 0;
         foreach (var (regId, dev) in state.RegionDevelopments.OrderBy(kv => kv.Key, StringComparer.Ordinal))
@@ -271,28 +288,13 @@ public static class RegionDevelopmentEngine
 
             totalLevels += dev.TotalLevels;
             indLevels += dev.IndustryLevel;
-            if (dev.OilLevel > 0)
-            {
-                int perLv = 12 * GetOilAffinityPct(reg) / 100;
-                fuel += dev.OilLevel * perLv + (dev.Prospected ? 4 : 0);
-            }
-            if (dev.IndustryLevel > 0)
-            {
-                int perLv = 10 * GetIndustryAffinityPct(reg) / 100;
-                goods += dev.IndustryLevel * perLv;
-                treasury += dev.IndustryLevel * 12;
-            }
-            if (dev.PowerLevel > 0)
-            {
-                fuel += dev.PowerLevel * 6; // Electric rail & grid oil substitution
-                power += dev.PowerLevel * (reg.Id == "CHN_SOUTH" ? 12 : 10);
-                treasury += dev.PowerLevel * 6;
-            }
-            if (dev.GranaryLevel > 0)
-            {
-                grain += dev.GranaryLevel * (reg.Id == "CHN_SOUTH" ? 22 : 18);
-                sat += dev.GranaryLevel * 2; // +0.02 satisfaction/day per level
-            }
+            var civilian = EvaluateCivilRegionalContribution(reg, dev);
+            fuel += civilian.Fuel;
+            goods += civilian.Goods;
+            grain += civilian.Grain;
+            power += civilian.PowerMw;
+            treasury += civilian.Treasury;
+            sat += civilian.FirstSeasonSatisfactionPermille;
             if (dev.ArsenalLevel > 0)
             {
                 milCap += dev.ArsenalLevel * 18;
@@ -313,6 +315,17 @@ public static class RegionDevelopmentEngine
             speedBonus,
             totalLevels,
             slots);
+    }
+
+    public static NationalDevelopmentBonus PreviewCompletedLevel(WorldAtlas atlas, WorldMapState state,
+        string regionId, RegionBuildingKind kind)
+    {
+        var dev = GetRegionDev(state, regionId);
+        var upgraded = dev.WithLevel(kind, Math.Min(MaxBuildingLevel, dev.LevelOf(kind) + 1),
+            kind == RegionBuildingKind.OilProspecting);
+        var regions = new Dictionary<string, RegionDevelopmentState>(state.RegionDevelopments ?? new(), StringComparer.Ordinal)
+            { [regionId] = upgraded };
+        return EvaluateNationalBonus(atlas, state with { RegionDevelopments = regions });
     }
 
     public static (bool Ok, WorldMapState NextState, RegionBuildCost Cost, string Message) TryStartBuild(

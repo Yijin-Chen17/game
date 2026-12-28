@@ -132,11 +132,14 @@ public sealed partial class CabinetView : Control
                 ? $"[依据] 护航将获 {r.EscortCargo:N0} 份满载燃油，需预付 {(w.Crisis >= r.CrisisThreshold ? r.CrisisFee : r.EscortFee):N0} 份并占用舰队档期。"
                 : $"[依据] 留港可省护航费并保留第 {r.RescueDay} 日救援机动能力，合同货量则为 {r.RegularCargo:N0} 份。";
 
+        int farmFree = farm.Fuel - farm.Held;
         string yinglongHead = w.Day >= r.SowDay
             ? $"春耕播种已完成 {100 * w.Planted / r.FarmDemand}%。"
-            : farm.Fuel >= r.FarmDemand ? "农区春耕燃油已全部到位，次晨即可播种！"
-            : $"距播种仅余 {daysLeft} 日，农区尚缺 {r.FarmDemand - farm.Fuel:N0} 份燃油。";
-        string yinglongBody = w.Plan.ExtraGrain > 0
+            : farmFree >= r.FarmDemand ? "农区春耕燃油已全部到位，次晨即可播种！"
+            : $"距播种仅余 {daysLeft} 日，农区尚缺 {r.FarmDemand - farmFree:N0} 份燃油。";
+        string yinglongBody = w.Day < r.SowDay && farm.Held > 0
+            ? $"[依据] 农区实存 {farm.Fuel:N0} 份，预留 {farm.Held:N0} 份，播种只能使用自由库存。"
+            : w.Plan.ExtraGrain > 0
             ? $"[质疑] 当前计划在发车首日加运 {w.Plan.ExtraGrain:N0} 份粮食，将挤占主干油车导致春耕延期！"
             : $"[依据] 仓内粮食合计 {w.Stocks.Sum(s => s.Grain):N0} 份。油车到站当晚入库、次晨可用，切记留出过夜缓冲。";
 
@@ -150,7 +153,7 @@ public sealed partial class CabinetView : Control
             new(1, "精卫", "工业建设主管", "工业", jMood, jCol, jingweiHead, jingweiBody, $"工业品 {factory.Goods:N0}", "核对载量与电网 →", new Color("e59b5c")),
             new(2, "青鸟", "外交事务主管", "外交", cMood, cCol, qingniaoHead, qingniaoBody, $"信任 {w.Trust} / 危机 {w.Crisis}", "查外电与合同 →", new Color("74c3d4")),
             new(3, "白虎", "国防事务主管", "国防", bMood, bCol, baihuHead, baihuBody, w.FleetBusyThrough >= w.Day ? "舰队忙碌" : "舰队待命", "核对舰队档期 →", new Color("9ab2cc")),
-            new(4, "应龙", "农业与民生主管", "民生", yMood, yCol, yinglongHead, yinglongBody, w.Day >= r.SowDay ? $"春耕 {100 * w.Planted / r.FarmDemand}%" : $"农区油 {farm.Fuel:N0}", "查看《两列油车》→", ThemeTokens.Mint),
+            new(4, "应龙", "农业与民生主管", "民生", yMood, yCol, yinglongHead, yinglongBody, w.Day >= r.SowDay ? $"春耕 {100 * w.Planted / r.FarmDemand}%" : $"农区可用 {farmFree:N0}", "查看《两列油车》→", ThemeTokens.Mint),
             new(5, "白泽", "科研教育主管 · 档案", "档案", zMood, zCol, baizeHead, baizeBody, $"{session.Checkpoints.Count} 个节点", "打开收件箱与年表 →", new Color("e6d8ad"))
         ];
     }
@@ -537,22 +540,21 @@ public sealed partial class CabinetView : Control
             tagLbl.Text = $"[依据] {v.EvidenceTag}";
         }
 
-        bool executed = delib.AlreadyActive && delib.HardConflicts.Length > 0;
-        string statusWord = executed
-            ? $"已于第 {delib.ExecutionDay} 日执行落地"
-            : delib.AlreadyActive
-                ? $"当前已生效（第 {delib.ExecutionDay} 日执行）"
-                : delib.HardConflicts.Length > 0
-                    ? "存在硬冲突（即使票数足够亦禁止强行执行）"
-                    : delib.SupportCount >= delib.RequiredVotes ? "审议通过，可正式颁布" : "赞成票未达 3 票，建议暂缓或改议";
+        bool dispatched = boundSession.World.Day >= delib.ExecutionDay;
+        bool executed = delib.AlreadyActive && dispatched;
+        bool currentPlan = delib.AlreadyActive && delib.HardConflicts.Length == 0;
+        string statusWord = executed ? $"已过第 {delib.ExecutionDay} 日执行窗口"
+            : delib.HardConflicts.Length > 0 ? "存在硬冲突，不能颁布"
+            : currentPlan ? $"当前预案（第 {delib.ExecutionDay} 日执行）"
+            : delib.SupportCount >= delib.RequiredVotes ? "审议通过，可正式颁布" : "赞成票未达 3 票，建议暂缓或改议";
         tallyLabel.Text = $"表决统计：赞成 {delib.SupportCount} / 5（需 ≥ {delib.RequiredVotes} 票）  ·  {statusWord}";
 
         if (executed)
         {
-            conflictLabel.Text = $"该决议已于第 {delib.ExecutionDay} 日正式执行生效，当前阶段窗口已关闭，不可追改。";
+            conflictLabel.Text = $"第 {delib.ExecutionDay} 日执行窗口已关闭。实际完成量以日账为准，不可追改。";
             conflictLabel.AddThemeColorOverride("font_color", new Color("1f6b56"));
         }
-        else if (delib.AlreadyActive)
+        else if (currentPlan)
         {
             conflictLabel.Text = $"该决议已是当前生效预案（将于第 {delib.ExecutionDay} 日正式执行，无需重复颁布；截止前如需改判，可切换其他方案重新审议）。";
             conflictLabel.AddThemeColorOverride("font_color", new Color("1f6b56"));
@@ -574,15 +576,15 @@ public sealed partial class CabinetView : Control
         }
 
         ThemeTokens.StyleButton(enactBtn, active: true, onPaper: true);
-        if (delib.AlreadyActive)
+        if (currentPlan || executed)
         {
             enactBtn.AddThemeStyleboxOverride("disabled", ThemeTokens.MakeButtonBox(new Color("dcebe3"), new Color("1f6b5688"), 4, 1));
             enactBtn.AddThemeColorOverride("font_disabled_color", new Color("1f6b56"));
         }
         enactBtn.Disabled = !delib.CanSubmit;
         enactBtn.Text = executed
-            ? "已执行落地 ✓"
-            : delib.AlreadyActive
+            ? "执行窗口已关闭"
+            : currentPlan
                 ? "已采纳 · 当前生效 ✓"
                 : delib.CanEnact
                     ? $"颁布：{delib.Title} →"

@@ -7,6 +7,27 @@ public class M3WorkbenchTests
     private static Scenario Load() => Scenario.Load(File.ReadAllText(
         Path.Combine(AppContext.BaseDirectory, "content", "base", Scenario.FileName)));
 
+    [Theory]
+    [InlineData(4, null)]
+    [InlineData(5, -4)]
+    [InlineData(30, -4)]
+    public void DispatchSeparatesUnsettledSowingFromActualPenalty(int days, int? expected)
+    {
+        var s = Load();
+        var live = new CampaignSession(s, s.Select("port-escort"));
+        live.StepTo(60);
+        var cmp = ForecastEngine.Compare(live, new(1, days, [CommandEnvelope.Sowing(new(1, "draft", 1), null, false, 1000)]));
+        Assert.Equal((decimal?)expected, cmp.SowingSatisfactionDelta(s.Rules));
+        if (expected is null) return;
+        var alternative = new CampaignSession(s, s.Select("grain-first"));
+        alternative.StepTo(64);
+        live.StepTo(64);
+        var baseline = live.Step();
+        var grain = alternative.Step();
+        Assert.Equal((2000, 1000), (baseline.Planted, grain.Planted));
+        Assert.Equal(grain.Satisfaction - baseline.Satisfaction, cmp.SowingSatisfactionDelta(s.Rules));
+    }
+
     [Fact]
     public void TwoOilTrainsTimetableMatchesExactGdd09Dates()
     {
@@ -43,6 +64,38 @@ public class M3WorkbenchTests
     }
 
     [Fact]
+    public void EachTrainOwnsItsDepartureLoadRatherThanThePeakDay()
+    {
+        var sc = Load();
+        var s = new CampaignSession(sc, sc.Select("port-escort"));
+        s.StepTo(60);
+        var cmp = ForecastEngine.Compare(s, new(1, 7, [CommandEnvelope.Sowing(new(1, "draft", 1), null, false, 1000)]));
+        var trains = cmp.DraftSchedule!.Trains;
+        var grain = Assert.Single(trains, t => t.Order == "EXTRA");
+        Assert.Equal(0, grain.OppositeGrain);
+        Assert.Equal((61, 1060, 0), (grain.DepartedDay, grain.DepartureLoad!.GrainLoad, grain.DepartureLoad.FuelLoad));
+        foreach (var t in trains.Where(t => t.Order == "AG-01"))
+        {
+            Assert.Equal(60, t.OppositeGrain);
+            Assert.Equal((t.DepartedDay, "SA", 1060, 1060), (t.DepartureLoad!.Day, t.DepartureLoad.RouteId,
+                t.DepartureLoad.TotalLoad, t.DepartureLoad.Capacity));
+        }
+    }
+
+    [Fact]
+    public void InTransitShipmentNeverBorrowsTheNextTrainsDepartureRecords()
+    {
+        var sc = Load();
+        var s = new CampaignSession(sc, sc.Select("port-escort"));
+        s.StepTo(61);
+        var forecast = ForecastEngine.Compare(s, new(1, 7, []));
+        var trains = forecast.DraftSchedule!.Trains.Where(t => t.Order == "AG-01").ToArray();
+        Assert.Null(trains[0].DepartureLoad);
+        Assert.Null(trains[0].OppositeGrain);
+        Assert.Equal(62, trains[1].DepartureLoad!.Day);
+    }
+
+    [Fact]
     public void RailEscortDetectsReserveConflictAndAllowsComparingReducedReserve()
     {
         var s = Load();
@@ -57,9 +110,31 @@ public class M3WorkbenchTests
         Assert.True(cmp.BaselineSchedule!.HasReserveConflict);
         Assert.Equal(61, cmp.BaselineSchedule.ReserveConflictDay);
         Assert.Equal(66, cmp.BaselineSchedule.ReserveConflictShortage);
+        Assert.Equal(new TrafficFuelCheck(61, 2000, 40, 106), cmp.BaselineSchedule.FirstConflict);
+        Assert.Equal(new TrafficFuelCheck(61, 1000, 1040, 106), cmp.DraftSchedule!.OnReserveDay);
+        Assert.Equal(2040, cmp.BaselineSchedule.FirstConflict!.Value.Total);
+        Assert.Equal(0, cmp.DraftSchedule.OnReserveDay!.Value.Gap);
+        var actual = session.Step();
+        Assert.Equal(66, actual.FuelGap);
+        Assert.Equal(1000, actual.At("S").Held); // One train departed after traffic had already run short.
 
         Assert.False(cmp.DraftSchedule!.HasReserveConflict);
         Assert.True(cmp.Draft.TotalFuelGap < cmp.Baseline.TotalFuelGap);
+    }
+
+    [Theory]
+    [InlineData(59, 1, false)]
+    [InlineData(60, 1, true)]
+    [InlineData(61, 7, false)]
+    public void ReserveDayFiguresAreOnlyShownWhenActuallyObserved(int day, int days, bool included)
+    {
+        var s = Load();
+        var session = new CampaignSession(s, s.Select("port-escort"));
+        session.StepTo(day);
+        var f = ForecastEngine.Compare(session, new(1, days, []));
+        Assert.Equal(included, f.DraftSchedule!.OnReserveDay.HasValue);
+        Assert.Null(f.DraftSchedule.FirstConflict);
+        if (included) Assert.Equal(2000, f.DraftSchedule.OnReserveDay!.Value.Held);
     }
 
     [Fact]
@@ -92,6 +167,8 @@ public class M3WorkbenchTests
         var agTrains = cmp.DraftSchedule!.Trains.Where(t => t.Order == "AG-01").ToArray();
         Assert.Equal(2, agTrains.Length);
         Assert.True(agTrains[0].IsTransferLeg);
+        Assert.NotEqual(agTrains[0].DepartureLoad!.RouteId, agTrains[1].DepartureLoad!.RouteId);
+        Assert.Equal(agTrains[1].DepartedDay, agTrains[1].DepartureLoad!.Day);
         Assert.Equal(("S", "F", 61, 62, 63), (agTrains[0].From, agTrains[0].To, agTrains[0].DepartedDay, agTrains[0].ArrivalDay, agTrains[0].AvailableDay));
         Assert.False(agTrains[1].IsTransferLeg);
         Assert.Equal(("F", "A", 63, 64, 65), (agTrains[1].From, agTrains[1].To, agTrains[1].DepartedDay, agTrains[1].ArrivalDay, agTrains[1].AvailableDay));

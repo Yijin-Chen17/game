@@ -72,6 +72,8 @@ public sealed partial class ConfirmDialog : ColorRect
         string? saveAndProceedText = null,
         Action? onSaveAndProceedAction = null)
     {
+        btnConfirm.Disabled = btnSaveAndProceed.Disabled = false;
+        btnCancel.Text = "取消 (Esc)";
         kickerLabel.Text = isDanger ? "高危操作确认  /  请核对当前进度" : "操作确认  /  状态变更提示";
         kickerLabel.AddThemeColorOverride("font_color", isDanger ? ThemeTokens.Alert : ThemeTokens.Gold);
         titleLabel.Text = title;
@@ -116,6 +118,17 @@ public sealed partial class ConfirmDialog : ColorRect
 
         ThemeTokens.StyleButton(btnConfirm, primary: !isDanger, danger: isDanger);
         Visible = true;
+    }
+
+    public void OpenRecord(string title, string body, string hint, int index, int count, Action<int> select)
+    {
+        if (index < 0 || index >= count) throw new ArgumentOutOfRangeException(nameof(index));
+        Open(title, body, "后一笔", () => select(index + 1), isDanger: false, warningHint: hint,
+            saveAndProceedText: "前一笔", onSaveAndProceedAction: () => select(index - 1));
+        kickerLabel.Text = $"已签回执  /  只读核对     {index + 1} / {count}";
+        btnSaveAndProceed.Disabled = index == 0;
+        btnConfirm.Disabled = index + 1 == count;
+        btnCancel.Text = "核对完毕";
     }
 
     public void Close()

@@ -82,7 +82,7 @@ public sealed record EpilogueReport(
     bool Won,
     string Headline,
     string VerdictStamp,
-    int SuppliedDays,
+    int? SuppliedDays,
     int TotalDays,
     int FirstSupplyGapDay,
     int TotalFuelGap,
@@ -129,6 +129,9 @@ public static class ScenarioEvents
         // 1. Reactive urgent events (fire immediately once triggered, AdvancesDayOnConfirm = false)
         if (w.FirstFuelGap is int fg && fg == w.Day && !session.IsEventIdResolved("evt_shortage_alert"))
             return BuildShortageAlert(session, fg);
+
+        if (w.Council is { RecoveredDay: null } council && !session.IsEventIdResolved(council.Id()))
+            return BuildSupplyCouncil(session, council);
 
         if (w.Crisis >= r.CrisisThreshold && w.Day >= 7 && w.Day < r.SailDay && !session.IsEventIdResolved("evt_crisis_note"))
             return BuildCrisisPressureEvent(session);
@@ -357,39 +360,27 @@ public static class ScenarioEvents
         {
             var port = w.Stocks.Single(x => x.Id == "S");
             int freeFuel = port.Fuel - port.Held;
-            bool lowFuelConflict = freeFuel <= r.FarmDemand;
-            string advisorText = lowFuelConflict
-                ? $"紧急提醒：上海港目前仅存 {freeFuel:N0} 份可调拨燃油！若全额锁定 2,000 份，今日基础交通将立即断供；减半预留可保交通，但春耕只能完成一半。"
-                : $"上海港现有 {freeFuel:N0} 份可用燃油。今日和明日各发一列 1,000 份油车，3 月 4 日晚到齐，次晨恰好赶上 3 月 5 日播种；若今日强行加运粮食，次班将晚到一天。";
-
+            int half = r.FarmDemand / 2;
             return new ScenarioEvent(
                 "evt_sowing", r.ReserveDay, date,
                 "农业与民生事务部", "农字 061", "急件",
                 $"上海港 / 内陆农区  /  {date:yyyy 年 M 月 d 日}",
                 "春耕油车发运指令",
-                "春耕窗口已至。内陆农区须在 3 月 5 日晨前凑齐 2,000 份农机燃油，主干铁路双向每日共用 1,060 份载量（含例行粮运 60 份）。",
+                $"D{r.SowDay} 晨农区需 {r.FarmDemand:N0} 份燃油。晚间卸货次晨可用。\n主干线双向每日共用 {s.Edge("S", "A").Capacity:N0} 份载量。",
                 4, "应龙", "农业与民生主管",
-                advisorText,
+                $"上海港自由燃油 {freeFuel:N0}，农区已存 {w.Stocks.Single(x => x.Id == "A").Fuel:N0}。以下推演保持现有线路与调度，暂不执行后续应急解冻。",
                 EventArtKind.Train,
                 [
-                    new("full_direct", "全额锁定 2,000 份 · 主干直达（春耕优先）", "确认春耕优先发车",
-                        lowFuelConflict
-                            ? "保 100% 春耕   ·   警告：今日起基础交通将出现燃油缺口"
-                            : "今明各发一列 1,000 份   ·   3月5日晨 100% 到位可用",
-                        lowFuelConflict
-                            ? "预览：春耕 100%   ·   上海港今日将出现基础断供"
-                            : "预览：春耕 100%   ·   两列直达油车准点入库",
+                    new("full_direct", $"目标 {r.FarmDemand:N0} 份 · 主干直达", "确认春耕优先发车",
+                        "优先确保春耕预留，检查基础交通缺口。", "核对发车与卸货。",
                         CommandEnvelope.Sowing(DraftId(1), r.FarmDemand, false, 0, "全额春耕优先")),
-                    new("half_balance", "减半锁定 1,000 份 · 兼顾基础交通", "确认减半预留发车",
-                        "保留港口自由库存缓冲   ·   仅发一列油车，春耕保障率 50%",
-                        "预览：春耕 50%（扣满意度 4.00）   ·   降低港口断供风险",
-                        CommandEnvelope.Sowing(DraftId(2), 1000, false, 0, "减半预留保交通")),
-                    new("grain_first", "全额锁定 2,000 份，但今日优先加运 1,000 份粮", "确认加运粮食排班",
-                        "3月1日双向载量被粮车占满   ·   次班油车晚到 1 天，春耕 50%",
-                        "预览：春耕 50%（扣满意度 4.00）   ·   期末多留 1,000 份迟到油",
+                    new("half_balance", $"目标 {half:N0} 份 · 减半预留", "确认减半预留发车",
+                        "保留更多自由库存用于基础交通。", "核对农区已有燃油与本次补给。",
+                        CommandEnvelope.Sowing(DraftId(2), half, false, 0, "减半预留保交通")),
+                    new("grain_first", $"目标 {r.FarmDemand:N0} 份 · 优先加运 1,000 份粮", "确认加运粮食排班",
+                        "与反向粮车共用主干线。", "核对挤占的车次和晚到量。",
                         CommandEnvelope.Sowing(DraftId(3), r.FarmDemand, false, 1000, "优先加运粮食"))
-                ],
-                CanOpenWorkbench: true);
+                ], CanOpenWorkbench: true);
         }
 
         return null;
@@ -465,21 +456,24 @@ public static class ScenarioEvents
 
         if (w.Day >= r.ReserveDay)
         {
-            int targetRes = w.Plan.Reserve ?? r.FarmDemand;
-            string sDesc = w.Plan.ExtraGrain > 0
-                ? $"锁定 {targetRes:N0} 份春耕油，但同日加运粮食 {w.Plan.ExtraGrain:N0} 份占满主干载量"
-                : w.Plan.ViaFactory
-                    ? $"锁定 {targetRes:N0} 份春耕油，改经江淮工厂换乘转运"
-                    : $"锁定 {targetRes:N0} 份春耕油，主干直达农区";
-            list.Add(new(r.ReserveDay, D(r.ReserveDay), "调度", "春耕油车发运", sDesc,
-                IsWarning: w.Plan.ExtraGrain > 0 || targetRes < r.FarmDemand, RetryCheckpointDay: r.ReserveDay - 1));
+            string sDesc = w.Sowing is { } train
+                ? $"预留 {train.Reserved:N0}，港发农区油 {train.PortSent:N0} · {train.TrackSummary()}"
+                : "旧档未存实发量，无法判断主干占用";
+            list.Add(new(r.ReserveDay, D(r.ReserveDay), "调度", "春耕发运核验", sDesc,
+                IsWarning: w.Day >= r.SowDay && w.Planted < r.FarmDemand, RetryCheckpointDay: r.ReserveDay - 1));
         }
+
+        if (w.Council is { } meeting)
+            list.Add(new(meeting.Day, D(meeting.Day), "民生", "最近一次保供会",
+                $"{meeting.Before:F2} → {meeting.Score:F2} · {meeting.Evidence()}", IsWarning: true,
+                RetryCheckpointDay: session.Checkpoints.LastOrDefault(c => c.Day < meeting.Day)?.Day));
 
         if (w.FirstSupplyGap is int fg)
         {
+            string cause = w.SupplyFailures?.FirstCause ?? "基础供应";
             list.Add(new(fg, D(fg), "预警", "首次基础供应缺口",
-                $"第 {fg} 日首次出现基础供应缺口，全期累计缺油 {w.TotalFuelGap:N0} 份",
-                IsWarning: true, RetryCheckpointDay: fg > r.ReserveDay - 1 ? r.ReserveDay - 1 : r.SailDay - 1));
+                $"第 {fg} 日{cause}不足，" + (w.SupplyFailures is { } gaps ? $"全季 {gaps.Days} 日未达标" : "旧档未存总天数"),
+                IsWarning: true, RetryCheckpointDay: session.Checkpoints.LastOrDefault(c => c.Day < fg)?.Day));
         }
 
         if (w.Day >= r.SowDay)
@@ -501,10 +495,8 @@ public static class ScenarioEvents
         var port = w.Stocks.Single(x => x.Id == "S");
         var farm = w.Stocks.Single(x => x.Id == "A");
         int sowingPct = r.FarmDemand > 0 ? 100 * w.Planted / r.FarmDemand : 100;
-        int gapDays = session.History.Count(h => h.FuelGap > 0 || h.GrainGap > 0 || h.CivilGap > 0);
-        if (gapDays == 0 && w.FirstSupplyGap is int fsg)
-            gapDays = Math.Max(1, w.Day - fsg + 1);
-        int suppliedDays = Math.Max(0, w.Day - gapDays);
+        int? suppliedDays = w.FirstSupplyGap == null ? w.Day : w.Day - w.SupplyFailures?.Days;
+        string firstCause = w.SupplyFailures?.FirstCause ?? "基础供应";
 
         // Fact-grounded headline strictly following GDD 01 §6.3 priority:
         // Basic Shortage > Sowing Delay > Crisis Escalation > Rescue Success > First Ship Arrival
@@ -512,13 +504,13 @@ public static class ScenarioEvents
         if (w.FirstSupplyGap is int firstGap)
         {
             headline = sowingPct == 100
-                ? $"《春耕按期下地，主干交通于{s.Start.AddDays(firstGap - 1):M月d日}出现首笔断供》"
-                : $"《首季承压：基础交通第 {firstGap} 日断供，春耕仅成 {sowingPct}%》";
+                ? $"《春耕按期下地，{firstCause}于{s.Start.AddDays(firstGap - 1):M月d日}首次断供》"
+                : $"《第 {firstGap} 日{firstCause}断供，春耕完成 {sowingPct}%》";
         }
         else if (sowingPct < 100)
         {
-            headline = w.Plan.ExtraGrain > 0
-                ? "《油船按期抵沪，最后一列农机油车晚了一天》"
+            headline = w.Sowing is { Late: > 0 } trace && trace.LastArrival == r.SowDay
+                ? $"《春耕完成 {sowingPct}%，最后一批农机油晚了一天》"
                 : $"《基础供应全季足额，内陆农区春耕完成 {sowingPct}%》";
         }
         else if (w.Crisis >= r.CrisisThreshold)
@@ -538,10 +530,9 @@ public static class ScenarioEvents
         var findings = new List<string>();
         if (w.FirstSupplyGap is int fg)
         {
-            if (w.ActiveContract == "rail" && w.Plan.Escort)
-                findings.Add($"因果追溯：选择「铁路改造＋护航」提前支付护航油费，而合同油船 4 月 30 日方才抵港，导致第 {fg} 日锁油后基础交通出现缺口（累计 {w.TotalFuelGap:N0} 份）。");
-            else
-                findings.Add($"因果追溯：第 {fg} 日上海港自由库存不足以覆盖基础交通需求，全期累计缺油 {w.TotalFuelGap:N0} 份。");
+            findings.Add(w.SupplyFailures is { } failures
+                ? $"第 {fg} 日{firstCause}首次不足。未达标共 {failures.Days} 天，口粮 {failures.GrainDays} 天、民电 {failures.PowerDays} 天、基础交通 {failures.FuelDays} 天，同日缺口只计一天。累计缺油 {w.TotalFuelGap:N0} 份。"
+                : $"第 {fg} 日首次出现基础供应缺口。旧档未记录完整达标天数，累计缺油 {w.TotalFuelGap:N0} 份。");
         }
         else
         {
@@ -550,16 +541,14 @@ public static class ScenarioEvents
 
         if (sowingPct < 100)
         {
-            if (w.Plan.ExtraGrain > 0)
-                findings.Add($"春耕误期根因：第 61 日向主干铁路加运 {w.Plan.ExtraGrain:N0} 份粮食，连同例行 60 份占满 1,060 双向载量，导致次班油车 3 月 5 日晚才抵站，错过晨间播种（农区仍存 {farm.Fuel:N0} 份迟到油）。");
-            else if (w.Plan.ViaFactory)
-                findings.Add($"春耕误期根因：春耕油车改经江淮工厂换乘，受支线载量与次晨换装限制，未能在 3 月 5 日晨凑齐 {r.FarmDemand:N0} 份。");
-            else
-                findings.Add($"春耕缺口根因：春耕发车预留或线路通行不足，实际播种 {w.Planted:N0} / {r.FarmDemand:N0} 份。");
+            string impact = $"春播 {w.Planted:N0}/{r.FarmDemand:N0} 份，满意度 −{r.SowingPenalty(w.Planted):F2}。";
+            findings.Add(w.Sowing is { } train
+                ? $"D{r.ReserveDay} {train.TrackSummary()}，港发农区油 {train.PortSent:N0}。{impact}{train.FarmHoldSummary()}迟到 {train.Late:N0} 份。"
+                : impact + "旧档缺少发运与卸货记录。");
         }
         else
         {
-            findings.Add($"春耕按时完成：3 月 5 日晨前农区准时备齐 {w.Planted:N0} 份燃油，保障率 100%。");
+            findings.Add($"春耕按时完成：{s.Start.AddDays(r.SowDay - 1):M月d日}晨农区备齐 {w.Planted:N0} 份燃油，保障率 100%。");
         }
 
         findings.Add(w.Rescued
@@ -582,7 +571,16 @@ public static class ScenarioEvents
         int? retryDay;
         string retryLabel;
         string baizeAdvice;
-        if (w.FirstSupplyGap != null && w.ActiveContract == "rail" && w.Plan.Escort)
+        if (w.FirstSupplyGap is int initialFailure && (initialFailure < r.ReserveDay || w.FirstFuelGap != initialFailure))
+        {
+            var prior = session.Checkpoints.LastOrDefault(c => c.Day < initialFailure);
+            retryDay = prior?.Day;
+            retryLabel = prior?.Label ?? "缺少更早节点";
+            baizeAdvice = retryDay is int earlier
+                ? $"白泽建议回到 D{earlier} 日终另开分支，复核第 {initialFailure} 日的{firstCause}安排。原局保留。"
+                : "未保存首次缺口之前的节点。";
+        }
+        else if (w.FirstSupplyGap != null && w.ActiveContract == "rail" && w.Plan.Escort)
         {
             retryDay = r.SailDay - 1;
             retryLabel = "护航决定前 (D31)";
@@ -591,8 +589,15 @@ public static class ScenarioEvents
         else if (sowingPct < 100)
         {
             retryDay = r.ReserveDay - 1;
-            retryLabel = "春耕发车前 (D60)";
-            baizeAdvice = "白泽建议：回到第 60 日「春耕发车前」另开分支，取消同日抢道粮运并选择主干直达，即可保住 100% 春耕并保留本档复盘。";
+            retryLabel = $"春耕发车前 (D{retryDay})";
+            string focus = w.Sowing switch
+            {
+                { TrackCapacity: 0 } => "核对主干停运和替代路线",
+                { } t when t.Reserved < r.FarmDemand => "检查可调拨量和春耕预留",
+                { } t when t.OpposingGrain > s.Site("S").Ration => "比较减少反向粮运后，能有多少油赶上播种",
+                _ => "核对各批次的发车、换乘与首次可用日"
+            };
+            baizeAdvice = $"白泽建议回到 D{retryDay} 日终另开分支，{focus}。原局保留。";
         }
         else if (w.FirstSupplyGap != null)
         {
@@ -724,6 +729,73 @@ public static class ScenarioEvents
             AdvancesDayOnConfirm: false);
     }
 
+    // Only opening an actual telegram runs the branches. HUD unread indicators
+    // and reminder scans should not run a forecast.
+    public static ScenarioEvent PreviewSowing(CampaignSession session)
+    {
+        if (GetPendingDecision(session) is not { Id: "evt_sowing" } ev)
+            throw new InvalidOperationException("当前没有待回复的春耕指令。");
+        return ev with
+        {
+            Options = ev.Options.Select(option =>
+            {
+                if (option.Command!.Payload.ExtraGrain > session.Scenario.Capacity)
+                    return option with { Enabled = false, Command = null, DisabledReason = "加运量超过仓储上限。" };
+                var result = SowingReply.Evaluate(session, option.Command);
+                return option with { Summary = result.Summary, PreviewText = result.Preview(session.Scenario.Rules.SowDay) };
+            }).ToArray()
+        };
+    }
+
+    public static ScenarioEvent PreviewShortage(CampaignSession session, ScenarioEvent alert)
+    {
+        var w = session.World;
+        if (alert.Id != "evt_shortage_alert" || alert.TargetDay != w.Day ||
+            w.FirstFuelGap != w.Day || session.IsEventIdResolved(alert.Id) || w.Complete)
+            throw new InvalidOperationException("该交通急报已过期。");
+        var fresh = BuildShortageAlert(session, w.Day);
+        int days = Math.Min(7, session.Scenario.Duration - w.Day);
+        var release = fresh.Options.Single(o => o.Id == "release_500");
+        var result = ForecastEngine.Compare(session, new(1, days, release.Command == null ? [] : [release.Command]));
+        string Describe(ForecastEndpoint end)
+        {
+            string sow = w.Day < session.Scenario.Rules.SowDay && end.EndDay >= session.Scenario.Rules.SowDay
+                ? $"    春耕 {end.SowingPercent}%" : "";
+            return $"D{w.Day + 1}–{end.EndDay} 新增交通缺油 {end.TotalFuelGap - w.TotalFuelGap:N0} 份{sow}    港余 {end.PortFuel:N0} 份";
+        }
+        return fresh with
+        {
+            Options = fresh.Options.Select(o => o.Id == "keep_hold"
+                ? o with { PreviewText = Describe(result.Baseline) }
+                : !o.Enabled ? o
+                : result.AllDraftCommandsAccepted ? o with
+                {
+                    Summary = result.DraftReceipts.Single().Message,
+                    PreviewText = Describe(result.Draft)
+                }
+                : o with { Enabled = false, Command = null, DisabledReason = "当前库存无法执行释放。" }).ToArray()
+        };
+    }
+
+    private static ScenarioEvent BuildSupplyCouncil(CampaignSession session, SupplyCouncil meeting)
+    {
+        DateOnly date = session.Scenario.Start.AddDays(meeting.Day - 1);
+        return new(meeting.Id(), meeting.Day, date, "国家协调委员会", $"保供 {meeting.Day:000}", "急议",
+            $"民生核验  /  {date:yyyy 年 M 月 d 日}", "麒麟召集基本生活保供会",
+            $"第 {meeting.Day} 日满意度 {meeting.Before:F2} → {meeting.Score:F2}，跌破 60。当天{meeting.Evidence()}。",
+            4, "应龙", "农业与民生主管",
+            $"当前满意度 {session.World.Satisfaction:F2}。本次日结已入账，会议不另扣分。恢复到 65 后，再跌破 60 才会重开。",
+            EventArtKind.Train,
+            [
+                new("check_grid", "核对次日供电与交通", "进入调度核验",
+                    "逐项查民用、炼化、铁路和工厂用电，再决定是否调整顺序。",
+                    "只打开调度台，维持暂停。签发前不改变供电顺序。", null),
+                new("acknowledge", "记录缺口，暂时维持安排", "签收会议记录",
+                    "保留当前命令与已发生的缺口，返回地图。",
+                    "会议已记录，日历不会自动推进。", null)
+            ], AdvancesDayOnConfirm: false);
+    }
+
     private static ScenarioEvent BuildShortageAlert(CampaignSession session, int gapDay)
     {
         var w = session.World;
@@ -740,18 +812,18 @@ public static class ScenarioEvents
             $"今日（第 {gapDay} 日）上海港自由可调拨油不足，基础交通出现首笔缺口 {w.Latest?.FuelGap ?? 0:N0} 份！当前仓内实存 {port.Fuel:N0} 份，其中 {port.Held:N0} 份处于硬预留锁定状态。",
             0, "麒麟", "国家协调委员会主席",
             port.Held > 0
-                ? "仓里还有油，但全部锁定在春耕订单中。你可以释放部分硬预留立刻恢复交通，或者咬牙保住春耕、等事后由白泽开分支复盘。"
-                : "上海港已无自由库存与预留余油，请立即检查电网节油或前往档案库从关键决策前另开分支。",
+                ? $"今日缺口已结算。现可调拨 {port.Fuel - port.Held:N0} 份。释放预留只影响后续供给，也可能挤占尚未发车的春耕用油。"
+                : $"今日缺口已结算。现可调拨 {port.Fuel:N0} 份，已无预留可释放。可查调度或从更早节点另开分支。",
             EventArtKind.Train,
             [
                 new("release_500", $"紧急释放 {releaseAmt:N0} 份预留油保交通", "下达应急解冻令",
-                    $"立即把 {releaseAmt:N0} 份预留油转回自由库存   ·   注意：将削减后续春耕发运量",
+                    $"预留 {port.Held:N0} → {port.Held - releaseAmt:N0} 份，仓内总量不变。当天缺口保留。",
                     $"预览：上海港预留 {port.Held:N0} → {port.Held - releaseAmt:N0} 份",
                     releaseAmt > 0 ? CommandEnvelope.Reserve(DraftId(1), "S", -releaseAmt, "应急释放预留保交通") : null,
                     Enabled: releaseAmt > 0,
                     DisabledReason: releaseAmt > 0 ? null : "当前上海港已无剩余硬预留可释放"),
-                new("keep_hold", "维持现有预留，优先保住春耕发车", "批示维持原案",
-                    "不改动当前硬预留   ·   继续按原计划发车并如实记录交通缺口",
+                new("keep_hold", "维持当前安排", "批示维持原案",
+                    "不改变预留或队列，继续按现行计划结算。",
                     "预览：保留当前预留与发车队列，可在第 90 日复盘回溯",
                     null)
             ],
@@ -765,10 +837,11 @@ public static class ScenarioEvents
         var r = session.Scenario.Rules;
         DateOnly date = w.CurrentDate;
         int pct = r.FarmDemand > 0 ? 100 * w.Planted / r.FarmDemand : 100;
-        int lateOil = w.Stocks.Single(x => x.Id == "A").Fuel;
+        int lateOil = w.Sowing?.Late ?? 0;
         string body = pct == 100
             ? $"内陆农区今晨如期开犁，{w.Planted:N0} 份农机燃油全额投入播种，春耕保障率 100%，夏粮根基已稳！"
-            : $"今晨播种截止，内陆农区实际可用燃油仅 {w.Planted:N0} / {r.FarmDemand:N0} 份（保障率 {pct}%），民生满意度已额外扣减 {8m * (r.FarmDemand - w.Planted) / r.FarmDemand:F2}。" +
+            : $"今晨播种截止，内陆农区实际可用燃油仅 {w.Planted:N0} / {r.FarmDemand:N0} 份（保障率 {pct}%），民生满意度已额外扣减 {r.SowingPenalty(w.Planted):F2}。" +
+              w.Sowing?.FarmHoldSummary() +
               (lateOil > 0 ? $"另有 {lateOil:N0} 份油晚到错过农时。" : "");
 
         return new ScenarioEvent(
@@ -800,7 +873,7 @@ public static class ScenarioEvents
         new("prop_port", "签署海外油港扩建合同", "D30前 · 支出 2,000 工业品，2月底大宗到油"),
         new("prop_rail", "批准国内铁路电气化改造", "D30前 · 支出 2,000 工业品，月耗 3,000→2,000"),
         new("prop_escort", "派遣主力舰队护航油船", "D32前 · 预付护航油，货量升至 5,000 份"),
-        new("prop_sowing_full", "全额锁定 2,000 份春耕直达", "D61前 · 保 100% 春耕，核验港口余油"),
+        new("prop_sowing_full", "全额锁定 2,000 份春耕直达", "D61前 · 比较交通缺口与播种量"),
         new("prop_grain_first", "春耕首日优先加运 1,000 份粮", "D61前 · 检验主干双向共用载量冲突")
     ];
 
@@ -906,48 +979,8 @@ public static class ScenarioEvents
                 cmd = CommandEnvelope.Escort(DraftId(), true, "内阁审议通过：派舰队护航");
                 break;
 
-            case "prop_grain_first":
-                title = "春耕首日优先加运 1,000 份粮食";
-                executionDay = r.ReserveDay;
-                bool canGrainWin = session.CanModify(CommandKind.SetSowing);
-                if (!canGrainWin) hardConflicts.Add($"第 {r.ReserveDay} 日春耕发车已执行");
-                votes.Add(new(1, "精卫", "工业", VoteStance.Oppose,
-                    "主干双向日载量仅 1,060 份，例行粮 60 加 1,000 刚好占满，首日发不出任何油车！", "载量 1060/1060"));
-                votes.Add(new(2, "青鸟", "外交", VoteStance.Reserve,
-                    "沿海口岸目前并无粮荒，无须急调千份粮食。", "非紧急调粮"));
-                votes.Add(new(3, "白虎", "国防", VoteStance.Reserve,
-                    "此举属内陆铁路排班，不涉及海防，但我方反对牺牲战略油运窗口。", "服从统筹"));
-                votes.Add(new(4, "应龙", "民生", VoteStance.Oppose,
-                    "强烈反对！次班油车将推迟至 3 月 5 日晚才到站，错过播种，春耕跌至 50%！", "春耕 -50%"));
-                votes.Add(new(5, "白泽", "档案", canGrainWin ? VoteStance.Oppose : VoteStance.HardBlock,
-                    "推演核实：虽期末多存 1,000 份迟到油，但满意度骤降 4.00 且判定未达标。", "推演预警"));
-                chairSummary = "麒麟主持：五席中无三票赞成且存在明显误期后果，建议直接驳回或仅在调度台做反例推演。";
-                split = "建议撤回加运粮提案，改采「主干直达 · 春耕优先」。";
-                cmd = CommandEnvelope.Sowing(DraftId(), r.FarmDemand, false, 1000, "内阁审议：加运粮食");
-                break;
-
-            default: // prop_sowing_full
-                title = "全额锁定 2,000 份春耕直达发车";
-                executionDay = r.ReserveDay;
-                bool canSowWin = session.CanModify(CommandKind.SetSowing);
-                if (!canSowWin) hardConflicts.Add($"第 {r.ReserveDay} 日春耕预留窗口已过");
-                bool tightFuel = freeFuel <= r.FarmDemand;
-                votes.Add(new(1, "精卫", "工业", VoteStance.Support,
-                    "扣除每日 60 份例行粮，主干恰好余出 1,000 份/日，两日发齐两列油车。", "日余 1,000 载量"));
-                votes.Add(new(2, "青鸟", "外交", VoteStance.Support,
-                    "保住春耕自给自足，有助于后续外贸谈判掌握主动。", "稳固底盘"));
-                votes.Add(new(3, "白虎", "国防", tightFuel ? VoteStance.Oppose : VoteStance.Support,
-                    tightFuel ? $"港口余油仅 {freeFuel:N0}，全额锁油会导致基础交通立即断供！" : "后方春耕无忧，利于长期战备。", tightFuel ? "港口余油告急" : "保障稳固"));
-                votes.Add(new(4, "应龙", "民生", VoteStance.Support,
-                    "今明各发一列，3 月 4 日晚到齐、5 日晨 100% 准时播种！", "春耕 100%"));
-                votes.Add(new(5, "白泽", "档案", canSowWin ? (tightFuel ? VoteStance.Reserve : VoteStance.Support) : VoteStance.HardBlock,
-                    tightFuel ? "提示：当前库存下全额锁油将触发预留冲突，请确认是否接受交通缺口。" : "到站晚与次晨可用日历核对无误。", tightFuel ? "预留冲突" : "核验通过"));
-                chairSummary = tightFuel
-                    ? "麒麟主持：多数支持保春耕，但港口自由余油已逼近红线，请慎重权衡是否改用减半预留。"
-                    : "麒麟主持：各部门一致核验通过，主干直达两列油车可确保春耕与交通双赢。";
-                split = tightFuel ? "拆解备选：改为预留 1,000 份以保基础交通不断供。" : "可直接颁布执行，无须拆解条款。";
-                cmd = CommandEnvelope.Sowing(DraftId(), r.FarmDemand, false, 0, "内阁审议通过：全额春耕直达");
-                break;
+            default:
+                return SowingCouncil.Review(session, proposalId, DraftId());
         }
 
         int supportCount = votes.Count(v => v.Stance == VoteStance.Support);

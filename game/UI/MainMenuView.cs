@@ -127,7 +127,7 @@ public sealed partial class MainMenuView : Control
     private Label soundStatusLabel = null!;
 
     public event Action? ResumeGameRequested;
-    public event Action<string>? LoadSaveRequested;
+    public event Action<SaveEntry>? LoadSaveRequested;
     public event Action<string>? DeleteSaveRequested;
     public event Action<string>? QuickSaveNamedRequested;
     public event Action<int, bool, bool>? StartNewGameRequested;
@@ -316,7 +316,7 @@ public sealed partial class MainMenuView : Control
         {
             Add("new","开始新战役", () => OpenSubTab("new"));
             if (currentSaves.FirstOrDefault() is { } latest)
-                Add("continue",$"继续游戏    ·    第 {latest.Header.Day} 日", () => LoadSaveRequested?.Invoke(latest.Path));
+                Add("continue",$"继续游戏    ·    第 {latest.Header.Day} 日", () => LoadSaveRequested?.Invoke(latest));
         }
         Add("tutorial","新手演练", () => StartTutorialRequested?.Invoke());
         Add("saves","存档管理", () => OpenSubTab("saves"));
@@ -653,17 +653,17 @@ public sealed partial class MainMenuView : Control
             ThemeTokens.MakeLabel(row, $"{latestTag}{h.Label}", 18, 12, 540, 26, 16, ThemeTokens.GoldBright, font);
 
             string modeName = h.Mode.Equals("sandbox", StringComparison.OrdinalIgnoreCase) ? "自由沙盒" : "动态战役";
-            string metaLine = $"日期：{h.Date:yyyy-MM-dd}（第 {h.Day} 日）  ·  分支：{h.BranchLabel}  ·  指令序号 #{h.Sequence}  ·  {modeName}";
+            string metaLine = $"日期：{entry.GameDate}（第 {h.Day} 日）  ·  分支：{h.BranchLabel}  ·  指令序号 #{h.Sequence}  ·  {modeName}";
             ThemeTokens.MakeLabel(row, metaLine, 18, 42, 680, 20, 12, ThemeTokens.Foreground, font);
 
-            string timeLine = $"保存时间：{h.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}  ·  档案号 {h.SaveId}"
+            string timeLine = $"保存时间：{entry.SavedAt}  ·  档案号 {entry.ArchiveId}"
                 + (entry.HasBackup ? "  ·  已含 .bak 热备" : "");
             ThemeTokens.MakeLabel(row, timeLine, 18, 63, 680, 18, 11, ThemeTokens.Dim, font);
 
             ThemeTokens.MakeButton(row, "读取存档", 714, 22, 112, 44, 14, font, () =>
             {
                 pendingDeletePath = null;
-                LoadSaveRequested?.Invoke(path);
+                LoadSaveRequested?.Invoke(entry);
             }, primary: i == 0);
 
             ThemeTokens.MakeButton(

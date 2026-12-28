@@ -443,7 +443,7 @@ public sealed partial class WorldMapCanvas : Control
             {
                 string dFlow = deal.DailyFuelIn > 0 ? $"油+{deal.DailyFuelIn}/日"
                     : deal.DailyGrainIn > 0 ? $"粮+{deal.DailyGrainIn}/日" : $"财政+{deal.DailyTreasuryIn}/日";
-                rows.Add(new("双边商路", $"{WorldMapEngine.TradeDealKindLabel(deal.Kind)}（{dFlow}）", ThemeTokens.Mint));
+                rows.Add(new("商路约定", $"{WorldMapEngine.TradeDealKindLabel(deal.Kind)}（{dFlow}）", ThemeTokens.Mint));
             }
             int detUntil = WorldMapEngine.GetDeterredUntilDay(state, ctrlCode);
             if (detUntil > state.CurrentDay)

@@ -9,7 +9,7 @@
 
 ![.NET 10](https://img.shields.io/badge/.NET-10.0.405-512BD4?style=flat-square&logo=dotnet&logoColor=white)
 ![Godot 4.8](https://img.shields.io/badge/Godot-4.8_Mono-478CBF?style=flat-square&logo=godotengine&logoColor=white)
-![xUnit](https://img.shields.io/badge/xUnit-139%20passed-2ea44f?style=flat-square)
+![xUnit](https://img.shields.io/badge/xUnit-166%20passed-2ea44f?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20x64-0d262b?style=flat-square)
 ![Offline](https://img.shields.io/badge/Runtime-100%25%20Offline-d7b06b?style=flat-square)
 
@@ -78,7 +78,7 @@
 ### 7. 客户端体验、程序化音频与工程质量（S8）
 - **统一层级与防遮挡交互**：常驻左上态势预警卡（`ObjectiveHudWidget`）、六司局顶部切换条（`BureauNavBar`）、全局 Toast（`ActionFeedbackHub`）、KPI 单日浮动差值与危机脉冲（`FeedbackOverlay`）、右键快捷菜单与全局快速检索（`Ctrl/Cmd+F` 或 `/`）。
 - **多轨程序化 PCM 音频引擎**（`AudioManager`）：内置环境氛围、战争情绪切换与拟音音效，无头模式自动静音，设置持久化于 `user://settings.json`。
-- **内置自动化 QA 门禁**：xUnit 单元测试（139 项）、6 条黄金路线逐日比对、Godot 14 项 `--smoke` 烟雾校验、`--audit-ui` 全界面真实鼠标命中检测、以及 GDD 10 P0/W1/W2/W3/A08 性能与确定性基准审计。
+- **内置自动化 QA 门禁**：xUnit 单元测试（166 项）、6 条黄金路线逐日比对、Godot 14 项 `--smoke` 烟雾校验、`--audit-ui` 全界面真实鼠标命中检测、以及 GDD 10 P0/W1/W2/W3/A08 性能与确定性基准审计。
 
 ---
 
@@ -102,7 +102,7 @@ flowchart LR
     subgraph Hosts["宿主与验证层"]
         CLI["src/Tide.Headless<br/>(sim · packcheck · bench · balance)"]
         GODOT["game/ (Godot 4.8 Mono)<br/>30+ UI 视图 · 世界/长三角双画布 · AudioManager"]
-        TEST["tests/Tide.Tests (139 xUnit)<br/>tools/Tide.TestRunner (进程内运行器)"]
+        TEST["tests/Tide.Tests (166 xUnit)<br/>tools/Tide.TestRunner (进程内运行器)"]
     end
 
     Data --> Core
@@ -164,10 +164,11 @@ powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 run
 1. 启动后进入**主菜单**，可直接在预览世界图上点击国名查看势力；点击**「开始新战役」**配置初始方案、动态/沙盒模式与是否开启演练（演练独立运行，不改动正式战局）。
 2. 进入战局后，点右侧**「处理来电」**（或按 `E`）回复上海港急电；按 `C` 打开调度台比较合同、护航与春耕方案，点**「至期末」**预览预测结果，再点**「确认执行草案」**。
 3. 使用 `空格` 启停计时，或点右下**「下一封来电」**快进至下一关键节点（第 30 日签约、第 32 日护航启航、第 61 日春耕发车、第 65 日播种）。点击顶栏日期可直接跳转至关键节点并自动暂停。
-4. 在**世界地图**点击外国领土或国名下达商贸协定、海空威慑、宣战（2 日战备展开后进攻）或停战谈判。详见 [docs/世界地图战争与贸易规则.md](docs/世界地图战争与贸易规则.md)。
-5. 占领后点**「调防增援」**或按 `G` 选择编队，核对两地守军变化再确认。红色战役条表示敌军反攻，点它可查看前线兵力和剩余天数。
-6. 按 `Y` 预览续局和国家工程。选择**「结束首季并转入续局」**会结束首季调度并推进一天，也可等首季结算后再继续。
-7. 按 `Tab` 在世界政区图与长三角调度图间切换，按 `F1` 打开**行动指南**获取实时局势建议与快捷导航。
+4. 按 `R` 打开**商路与交涉**，选国家后比较工业互惠、石油易货、粮贸互换。选我方政区点**「本土建设开发」**可预览开工成本与竣工收益。两处都会提示第 30 日签约时可能缺少的工业品。按 `P` 调整国家政策。
+5. 在**世界地图**点击外国领土或国名，进行海空威慑、宣战（2 日战备展开后进攻）或停战谈判。详见 [docs/世界地图战争与贸易规则.md](docs/世界地图战争与贸易规则.md)。
+6. 占领后点**「调防增援」**或按 `G` 选择编队，核对两地守军变化再确认。红色战役条表示敌军反攻，点它可查看前线兵力和剩余天数。
+7. 按 `Y` 预览续局和国家工程。选择**「结束首季并转入续局」**会结束首季调度并推进一天，也可等首季结算后再继续。
+8. 按 `Tab` 在世界政区图与长三角调度图间切换，按 `F1` 打开**行动指南**获取实时局势建议与快捷导航。
 
 ### 六条基准黄金路线（90 日无头结算）
 
@@ -221,8 +222,8 @@ powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 run
 | | `./scripts/tide sim --mods content/mods/relief --plan grain-first --allow-relief` | 带扩展包运行第 7 组参考路线 |
 | **性能与平衡** | `./scripts/tide bench --out artifacts/perf-report.md` | Release 模式运行 P0/W1/W2/W3/A08 基准与确定性校验 |
 | | `./scripts/tide balance --out artifacts/balance-report.md` | 运行 12 条 1936–1949/1954 长局路线平衡审计 |
-| **UI 审计与截图** | `./scripts/tide audit-ui` | 全界面 44 个状态真实鼠标命中检测（遮挡 / 零尺寸 / 重叠） |
-| | `./scripts/tide capture-<name>` | 渲染指定界面 PNG 至 `artifacts/`（如 `capture-worldmap`、`capture-deployment`、`capture-diplomacy`、`capture-grand`、`capture-grand-crisis`、`capture-playtest`、`capture-mainmenu` 等） |
+| **UI 审计与截图** | `./scripts/tide audit-ui` | 全界面 57 个状态真实鼠标命中检测（遮挡 / 零尺寸 / 重叠） |
+| | `./scripts/tide capture-<name>` | 渲染指定界面 PNG 至 `artifacts/`（如 `capture-trade`、`capture-build-preview`、`capture-policy`、`capture-worldmap`、`capture-deployment`、`capture-diplomacy`、`capture-grand`、`capture-grand-crisis`、`capture-playtest`、`capture-mainmenu` 等） |
 | **导出与打包** | `./scripts/tide export` | 导出 macOS `.app` 与 Windows x64 `.exe`（需导出模板） |
 | | `./scripts/package-mac.sh` | macOS 签名校验、复测并生成分发压缩包 |
 
@@ -252,7 +253,7 @@ powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 run
 │   ├── Main.cs                     # 场景装配、层级调度、时钟、快捷键与冒烟/UI审计
 │   └── UI/                         # 31 个视图与控件（双地图画布、六司局、内阁、音频、菜单、演练等）
 ├── tests/
-│   ├── Tide.Tests/                 # 19 个测试类，共 139 项 xUnit 测试
+│   ├── Tide.Tests/                 # 23 个测试类，共 166 项 xUnit 测试
 │   └── smoke.expected              # 六条黄金路线冒烟回归基准
 ├── tools/Tide.TestRunner/          # 进程内 xUnit 运行器（适配受限沙盒环境）
 ├── scripts/                        # 跨平台安装、构建、测试、打包与底图生成脚本
@@ -275,13 +276,13 @@ powershell -ExecutionPolicy Bypass -File scripts/tide.ps1 run
 
 ## 质量与验证状态
 
-本地验证结果（基于 `dd8ee92` 的调防与续局更新）
+本地验证结果（基于 `6684cea` 的商路与地区建设更新）
 
 - **编译**：`Tide.Sim`、`Tide.Headless`、`Tide.Tests`、`Tide1936` 全部 **0 警告 / 0 错误**
-- **单元测试（xUnit）**：**139 / 139 通过**
+- **单元测试（xUnit）**：**166 / 166 通过**
 - **无头基准路线**：6 / 6 黄金路线精确匹配 [tests/smoke.expected](tests/smoke.expected)
 - **Godot 烟雾测试（`--smoke`）**：14 / 14 阶段标记全部通过（`M2–M5`、`S6-A/B/C/D`、`S7-A/B/C`、`S8`、`WORLD_MENU`）
-- **UI 命中审计（`--audit-ui`）**：44 个界面状态、**567 次按钮检查**达成 `blocked=0, tiny=0, overlaps=0`
+- **UI 命中审计（`--audit-ui`）**：57 个界面状态、**1,086 次按钮检查**达成 `blocked=0, tiny=0, overlaps=0`
 
 ---
 

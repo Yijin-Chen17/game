@@ -19,7 +19,11 @@ public sealed record Plan(string Id, string Name, string Contract, bool Escort, 
 public sealed record Rules(int Power, int CivilPower, int RailPower, int Refining, int Manufacturing,
     int Harvest, int RoadBudget, int RailBudget, int FarmDemand, int TrainSize, int EscortFee, int CrisisFee,
     int CrisisThreshold, int SmallTrust, int RegularCargo, int EscortCargo, int ContractDay, int SailDay,
-    int RescueDay, int ReserveDay, int SowDay);
+    int RescueDay, int ReserveDay, int SowDay)
+{
+    // The uncapped sowing component, before other daily effects and satisfaction bounds.
+    public decimal SowingPenalty(int planted) => 8m * (FarmDemand - planted) / FarmDemand;
+}
 
 public sealed record Scenario(string Id, string Name, DateOnly Start, int[] Periods, int Capacity,
     Site[] Nodes, Route[] Routes, Rules Rules, Contract[] Contracts, Plan[] Plans)

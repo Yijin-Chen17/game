@@ -12,9 +12,11 @@ public sealed partial class TutorialOverlay : Control
     private readonly WorldMapCanvas map;
     private readonly WorldOrders orders;
     private readonly FormationDeploymentView deployment;
+    private readonly TradeDesk tradeDesk;
     private readonly Button skipDays;
     public bool CloseDeployment()
     {
+        if (tradeDesk.Visible) { tradeDesk.Close(); return true; }
         if (!deployment.Visible) return false;
         deployment.Close();
         return true;
@@ -33,7 +35,7 @@ public sealed partial class TutorialOverlay : Control
     private static readonly (string Title, string Body, string Order)[] Lessons =
     [
         ("选一个外国目标", "点击地图上的日本，或任选一个临海地区。小岛不好点时，可以直接点国名。", "select"),
-        ("先建立贸易关系", "点「商贸协定」，查看好感变化，再点「确认签约」。要让油船到港，还得安排燃油合同。", "trade"),
+        ("先建立贸易关系", "点「商贸外事」→「工业互惠」，看主粮和好感变化后确认签约。正式局还可以按 R 比较各国易货条件。", "trade"),
         ("试一次宣战", "签约后再宣战会撕毁协定，额外增加紧张度。先看哪些国家会反对，再确认宣战。", "declare_war"),
         ("下达进攻命令", "点「进攻」，比较前线兵力和补给。燃油、工业品与国内共用，连续断供 3 日会撤退。", "strike_region"),
         ("增援新占领区", "点「调防增援」，选一支空闲编队。先看原驻地会少多少守军，再确认调动。正式战局也能按 G 选择部队和目的地。", "deploy"),
@@ -83,6 +85,10 @@ public sealed partial class TutorialOverlay : Control
         {
             for (int i = 0; i < 20 && waiting; i++) AdvancePractice();
         });
+        tradeDesk = new TradeDesk(font, atlas);
+        AddChild(tradeDesk);
+        orders.TradeRequested += code => tradeDesk.Open(practice, code, practice: true);
+        tradeDesk.Confirmed += (kind, code) => Act(kind, code, selected);
         deployment = new FormationDeploymentView(font, atlas);
         AddChild(deployment);
         orders.DeploymentRequested += id => deployment.Open(state, id);
@@ -111,6 +117,7 @@ public sealed partial class TutorialOverlay : Control
     private void Reset()
     {
         deployment.Close();
+        tradeDesk.Close();
         step = 0;
         waiting = false;
         practice = new CampaignSession(scenario, scenario.Plans[0]);
@@ -139,7 +146,7 @@ public sealed partial class TutorialOverlay : Control
         }
         selected = id;
         step++;
-        report.Text = $"目标为{r.Name}。签约能改善关系，续局可出口工业品。首季买油要另签燃油合同。";
+        report.Text = $"目标为{r.Name}。工业互惠每天入粮。石油易货每天入油，另签燃油合同则可一次运回大批燃油。";
         Refresh();
     }
 

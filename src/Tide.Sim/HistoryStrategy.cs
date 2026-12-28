@@ -586,7 +586,7 @@ public static class HistoryStrategyEngine
             shared = Math.Clamp(gc.SatisfactionPermille / 120 + (gc.CoalitionStageIndex <= (int)CoalitionStage.InformationSharing ? 20 : 5) - worldWars * 8, 0, 100);
             evidences =
             [
-                $"大战略 {gc.Date.Year} · 断供 {gc.TotalShortageDays} 日 · 百户覆盖 {gc.HouseholdCoveragePct}%",
+                $"大战略 {gc.Date.Year} · {GrandSupplyRecord.Read(w, gc).Breakdown} · 百户覆盖 {gc.HouseholdCoveragePct}%",
                 $"联署阶梯 {gc.CoalitionStageIndex} · 交战 {worldWars} 国 · {gc.WorldOrderTitle}",
                 $"国产替代 {gc.DomesticSubstitutionProgress}% · 备件 {gc.ControlUnits} · 工业品 {gc.Goods:N0}",
                 $"财政 {gc.Treasury:N0} · 合作国 {worldPartners} · 信任 {gc.Trust}",

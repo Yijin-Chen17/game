@@ -216,7 +216,9 @@ public sealed record CommandReceipt(
     Revision ResultingRevision,
     string Message,
     string PayloadHash,
-    int ExecutedDay);
+    int ExecutedDay,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BankPosting? Clearing = null);
 
 public sealed record CommittedCommand(
     int Day,

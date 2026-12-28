@@ -64,7 +64,12 @@ public sealed record LoadedSave(
 public sealed record SaveEntry(
     string Path,
     SaveHeader Header,
-    bool HasBackup);
+    bool HasBackup)
+{
+    public string GameDate => Header.Date == default ? "未记录" : Header.Date.ToString("yyyy-MM-dd");
+    public string SavedAt => Header.CreatedUtc == default ? "未记录" : Header.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+    public string ArchiveId => string.IsNullOrWhiteSpace(Header.SaveId) ? "未记录" : Header.SaveId;
+}
 
 public sealed class SaveStoreException(PreflightStatus status, string message, Exception? inner = null)
     : IOException(message, inner)
@@ -99,7 +104,8 @@ public static class SaveStore
         string label,
         UiBookmark? ui = null,
         string mode = "campaign",
-        Action<string>? beforeCommitHook = null)
+        Action<string>? beforeCommitHook = null,
+        bool createOnly = false)
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new ArgumentException("存档路径不能为空", nameof(path));
@@ -115,7 +121,7 @@ public static class SaveStore
             CurrentFormatVersion,
             CurrentRulesVersion,
             Guid.NewGuid().ToString("N")[..12],
-            string.IsNullOrWhiteSpace(label) ? $"第 {rev.Day} 日存档" : label.Trim(),
+            string.IsNullOrWhiteSpace(label) ? $"第 {session.StrategicDay} 日存档" : label.Trim(),
             session.BranchId,
             session.ParentBranchId,
             session.ParentSaveId,
@@ -165,14 +171,14 @@ public static class SaveStore
             // Optional test hook to simulate crash/IO failure before atomic promotion.
             beforeCommitHook?.Invoke(tempPath);
 
-            if (File.Exists(fullPath))
+            if (!createOnly && File.Exists(fullPath))
             {
                 var existing = Preflight(fullPath, session.Scenario);
                 if (existing.Status is PreflightStatus.Valid or PreflightStatus.NeedsMigration)
                     File.Copy(fullPath, backupPath, overwrite: true);
             }
 
-            File.Move(tempPath, fullPath, overwrite: true);
+            File.Move(tempPath, fullPath, overwrite: !createOnly);
             return header;
         }
         catch
@@ -182,8 +188,18 @@ public static class SaveStore
         }
     }
 
-    public static SavePreflight Preflight(string path, Scenario scenario)
+    public static SavePreflight Preflight(string path, Scenario scenario) =>
+        Inspect(path, scenario, null, out _, out _);
+
+    public static SavePreflight Preflight(string path, CompiledContent compiled) =>
+        Inspect(path, compiled.Scenario, compiled.PackOrder, out _, out _);
+
+    // Validation, optional migration and reconstruction all use the same file read.
+    private static SavePreflight Inspect(string path, Scenario scenario, string[]? packOrder,
+        out SaveDocument? document, out JsonObject? legacy)
     {
+        document = null;
+        legacy = null;
         bool hasBackup = File.Exists($"{path}.bak");
         if (!File.Exists(path))
             return new(path, PreflightStatus.Missing, null, "存档文件不存在。", hasBackup);
@@ -209,6 +225,7 @@ public static class SaveStore
 
             if (version == 1)
             {
+                legacy = root;
                 return PreflightV1(path, root, scenario, hasBackup);
             }
 
@@ -243,6 +260,13 @@ public static class SaveStore
                     $"基础剧本或内容包指纹已变化（存档锁定组合：{locked}），请恢复对应内容包组合后再读档。", hasBackup);
             }
 
+            if (packOrder != null && doc.ContentLock.PackOrder is { } savedOrder &&
+                !savedOrder.SequenceEqual(packOrder, StringComparer.Ordinal))
+                return new(path, PreflightStatus.IncompatibleContent, doc.Header,
+                    $"内容包加载顺序不一致（存档：{string.Join(", ", savedOrder)}；当前：{string.Join(", ", packOrder)}）。",
+                    hasBackup);
+
+            document = doc;
             return new(path, PreflightStatus.Valid, doc.Header, "存档校验通过。", hasBackup);
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or FormatException)
@@ -251,61 +275,35 @@ public static class SaveStore
         }
     }
 
-    public static LoadedSave Load(string path, Scenario scenario, bool allowMigration = true)
+    public static LoadedSave Load(string path, Scenario scenario, bool allowMigration = true) =>
+        LoadChecked(path, scenario, null, null, allowMigration);
+
+    public static LoadedSave Load(string path, CompiledContent compiled, bool allowMigration = true) =>
+        LoadChecked(path, compiled.Scenario, compiled.PackOrder, null, allowMigration);
+
+    public static LoadedSave LoadSelected(SaveEntry entry, CompiledContent compiled, bool allowMigration = true) =>
+        LoadChecked(entry.Path, compiled.Scenario, compiled.PackOrder, entry.Header, allowMigration);
+
+    private static LoadedSave LoadChecked(string path, Scenario scenario, string[]? packOrder,
+        SaveHeader? selected, bool allowMigration)
     {
-        var check = Preflight(path, scenario);
-        if (check.Status == PreflightStatus.Missing)
-            throw new SaveStoreException(check.Status, check.Message);
-        if (check.Status is PreflightStatus.Corrupted or PreflightStatus.IncompatibleContent or PreflightStatus.UnsupportedVersion)
+        var check = Inspect(path, scenario, packOrder, out var doc, out var legacy);
+        if (check.Status is not (PreflightStatus.Valid or PreflightStatus.NeedsMigration))
             throw new SaveStoreException(check.Status, check.Message);
 
-        string json = File.ReadAllText(path, Encoding.UTF8);
-
+        // Compare the displayed header before migration generates missing v1 fields.
+        if (selected != null && selected != (doc?.Header ?? ListedHeader(legacy!)))
+            throw new InvalidOperationException("所选档案已经变化，请刷新列表后重新选择。");
         if (check.Status == PreflightStatus.NeedsMigration)
         {
             if (!allowMigration)
-                throw new SaveStoreException(PreflightStatus.NeedsMigration, "该存档属于旧版本格式，需启用迁移后加载。");
-
-            return LoadAndMigrateV1(json, scenario);
+                throw new SaveStoreException(check.Status, "该存档属于旧版本格式，需启用迁移后加载。");
+            return LoadAndMigrateV1(legacy!, scenario);
         }
 
-        var doc = JsonSerializer.Deserialize<SaveDocument>(json, Scenario.JsonOptions)
-            ?? throw new SaveStoreException(PreflightStatus.Corrupted, "存档解析为空。");
-
-        var session = CampaignSession.FromSessionSnapshot(scenario, doc.Session, doc.ContentLock.PackOrder);
+        var session = CampaignSession.FromSessionSnapshot(scenario, doc!.Session, doc.ContentLock.PackOrder);
         var (ui, warning) = ParseUiSafely(doc.UiState, scenario);
         return new LoadedSave(session, doc.Header, ui, WasMigrated: false, warning);
-    }
-
-    public static SavePreflight Preflight(string path, CompiledContent compiled)
-    {
-        var check = Preflight(path, compiled.Scenario);
-        if (check.Status != PreflightStatus.Valid) return check;
-
-        try
-        {
-            string json = File.ReadAllText(path, Encoding.UTF8);
-            var doc = JsonSerializer.Deserialize<SaveDocument>(json, Scenario.JsonOptions);
-            if (doc?.ContentLock.PackOrder is { } savedOrder && !savedOrder.SequenceEqual(compiled.PackOrder, StringComparer.Ordinal))
-            {
-                return new(path, PreflightStatus.IncompatibleContent, doc.Header,
-                    $"内容包加载顺序不一致（存档：{string.Join(", ", savedOrder)}；当前：{string.Join(", ", compiled.PackOrder)}）。",
-                    check.HasBackup);
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or IOException)
-        {
-            return new(path, PreflightStatus.Corrupted, check.Header, $"读取存档内容锁失败：{ex.Message}", check.HasBackup);
-        }
-        return check;
-    }
-
-    public static LoadedSave Load(string path, CompiledContent compiled, bool allowMigration = true)
-    {
-        var check = Preflight(path, compiled);
-        if (check.Status is PreflightStatus.Missing or PreflightStatus.Corrupted or PreflightStatus.IncompatibleContent or PreflightStatus.UnsupportedVersion)
-            throw new SaveStoreException(check.Status, check.Message);
-        return Load(path, compiled.Scenario, allowMigration);
     }
 
     public static SaveHeader MigrateToCopy(string sourcePath, string targetPath, Scenario scenario)
@@ -324,6 +322,20 @@ public static class SaveStore
         return Load(backupPath, scenario, allowMigration: true);
     }
 
+    private static SaveHeader? ListedHeader(JsonObject root)
+    {
+        if (root["header"] is not JsonObject h) return null;
+        if (h["formatVersion"]?.GetValue<int>() != 1) return h.Deserialize<SaveHeader>(Scenario.JsonOptions);
+        // V1 predates branch metadata. Display only the recorded day/date and keep
+        // missing identifiers stable so a refresh never creates a different entry.
+        if (root["world"] is not JsonObject world || world["day"]?.GetValue<int>() is not int day ||
+            h["scenarioId"]?.GetValue<string>() is not string scenarioId) return null;
+        var date = world["latest"]?["date"]?.Deserialize<DateOnly>(Scenario.JsonOptions) ?? default;
+        return new(1, "v1", h["saveId"]?.GetValue<string>() ?? "", h["label"]?.GetValue<string>() ?? "旧版存档",
+            1, null, null, null, "主时间线（v1）", h["createdUtc"]?.Deserialize<DateTimeOffset>(Scenario.JsonOptions) ?? default,
+            scenarioId, day, date, day == 0 ? Phase.Morning : Phase.Summary, 0, "campaign");
+    }
+
     public static SaveEntry[] ListSaves(string directory)
     {
         if (!Directory.Exists(directory)) return [];
@@ -336,9 +348,7 @@ public static class SaveStore
             {
                 string json = File.ReadAllText(file, Encoding.UTF8);
                 var root = JsonNode.Parse(json)?.AsObject();
-                var headerNode = root?["header"];
-                if (headerNode == null) continue;
-                var header = headerNode.Deserialize<SaveHeader>(Scenario.JsonOptions);
+                var header = root == null ? null : ListedHeader(root);
                 if (header != null)
                     entries.Add(new SaveEntry(file, header, File.Exists($"{file}.bak")));
             }
@@ -380,10 +390,8 @@ public static class SaveStore
         }
     }
 
-    private static LoadedSave LoadAndMigrateV1(string json, Scenario scenario)
+    private static LoadedSave LoadAndMigrateV1(JsonObject root, Scenario scenario)
     {
-        var root = JsonNode.Parse(json)?.AsObject()
-            ?? throw new SaveStoreException(PreflightStatus.Corrupted, "v1 存档解析失败。");
         var h = root["header"]!.AsObject();
         var worldSnap = root["world"].Deserialize<CampaignSnapshot>(Scenario.JsonOptions)
             ?? throw new SaveStoreException(PreflightStatus.Corrupted, "v1 世界快照损坏。");

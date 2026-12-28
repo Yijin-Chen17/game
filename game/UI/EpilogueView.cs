@@ -21,7 +21,11 @@ public sealed partial class EpilogueView : Control
     private Panel verdictBox = null!;
     private readonly List<Label> kpiVals = [];
     private Label findingsLabel = null!, legacyLabel = null!, promiseLabel = null!, baizeText = null!;
-    private Button retryBranchBtn = null!;
+    private Button retryBranchBtn = null!, compareParent = null!;
+    private Label findingsTitle = null!;
+    private readonly Label[,] comparison = new Label[6, 4];
+    private bool comparing;
+    public Func<CampaignSession, SeasonBranchReview>? ReadParent { get; set; }
     private Control chronicleList = null!;
     private Label auditDetailLabel = null!;
     private CampaignSession? boundSession;
@@ -91,7 +95,19 @@ public sealed partial class EpilogueView : Control
         leftSheet.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
         frame.AddChild(leftSheet);
 
-        ThemeTokens.MakeLabel(leftSheet, "因果追溯与关键核验", 22, 14, 280, 24, 16, ThemeTokens.PaperInk, font);
+        findingsTitle = ThemeTokens.MakeLabel(leftSheet, "因果追溯与关键核验", 22, 14, 364, 24, 16, ThemeTokens.PaperInk, font);
+        compareParent = ThemeTokens.MakeButton(leftSheet, "", 390, 9, 198, 28, 12, font, ToggleParent, onPaper: true);
+        compareParent.Name = "CompareParent";
+        compareParent.TooltipText = "只读分支时保存的原局。比较首季同日实绩，差额为本分支减原局，无法据此归因于单项决策。";
+        for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 4; j++)
+        {
+            var cell = ThemeTokens.MakeLabel(leftSheet, "", 22 + j * 144, 48 + i * 24, 134, 22, i == 0 ? 12 : 14,
+                i == 0 ? ThemeTokens.PaperMuted : j == 3 ? new Color("175c4c") : ThemeTokens.PaperInk,
+                font, j == 0 ? HorizontalAlignment.Left : HorizontalAlignment.Right);
+            cell.Name = $"SeasonCompare{i}_{j}";
+            comparison[i,j] = cell;
+        }
         leftSheet.AddChild(new ColorRect { Position = new(22, 42), Size = new(566, 1), Color = ThemeTokens.PaperRule });
 
         findingsLabel = ThemeTokens.MakeLabel(leftSheet, "", 22, 50, 566, 144, 13, new Color("253f40"), font,
@@ -152,6 +168,41 @@ public sealed partial class EpilogueView : Control
         ThemeTokens.MakeButton(frame, "开启新一局试玩", 956, 622, 180, 38, 13, font, () => { Visible = false; RestartRequested?.Invoke(); });
     }
 
+    private void ToggleParent()
+    {
+        if (boundSession == null || report == null || ReadParent == null) return;
+        ShowParent(comparing ? null : ReadParent(boundSession));
+    }
+
+    private void ShowParent(SeasonBranchReview? review)
+    {
+        comparing = review != null;
+        var parent = review?.Parent;
+        foreach (var cell in comparison) cell.Visible = parent != null;
+        findingsLabel.Visible = parent == null;
+        findingsLabel.Text = review?.Status ?? string.Join("\n\n", report!.CausalFindings);
+        findingsTitle.Text = comparing ? $"白泽对照   ·   D{report!.TotalDays} 结算" : "因果追溯与关键核验";
+        compareParent.Text = comparing ? "返回因果追溯" : "与原局比较";
+        if (parent == null || report == null || boundSession == null) return;
+        void Row(int index, string name, string left, string right, string delta)
+        {
+            comparison[index, 0].Text = name;
+            comparison[index, 1].Text = left;
+            comparison[index, 2].Text = right;
+            comparison[index, 3].Text = delta;
+        }
+        static string Diff(int? amount) => amount?.ToString("+#,0;-#,0;0") ?? "—";
+        Row(0, boundSession.ForkDay is int d ? $"D{d} 分支" : "首季实绩",
+            $"原局 #{boundSession.ParentBranchId}", $"本局 #{boundSession.BranchId}", "本局 − 原局");
+        Row(1, "保供达标天数", parent.SuppliedDays?.ToString() ?? "缺记录", report.SuppliedDays?.ToString() ?? "缺记录",
+            Diff(report.SuppliedDays - parent.SuppliedDays));
+        Row(2, "累计缺油", $"{parent.TotalFuelGap:N0}", $"{report.TotalFuelGap:N0}", Diff(report.TotalFuelGap - parent.TotalFuelGap));
+        Row(3, "春耕保障", $"{parent.SowingPercent}%", $"{report.SowingPercent}%", Diff(report.SowingPercent - parent.SowingPercent) + " 个百分点");
+        Row(4, "港口余油", $"{parent.EndPortFuel:N0}", $"{report.EndPortFuel:N0}", Diff(report.EndPortFuel - parent.EndPortFuel));
+        Row(5, "满意度", $"{parent.FinalSatisfaction:F2}", $"{report.FinalSatisfaction:F2}",
+            (report.FinalSatisfaction - parent.FinalSatisfaction).ToString("+0.00;-0.00;0.00"));
+    }
+
     public void Open(EpilogueReport ep, CampaignSession? session = null)
     {
         report = ep;
@@ -162,14 +213,16 @@ public sealed partial class EpilogueView : Control
         verdictLabel.AddThemeColorOverride("font_color", vc);
         verdictBox.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(Colors.Transparent, vc, 5, 2));
 
-        kpiVals[0].Text = $"{ep.SuppliedDays} / {ep.TotalDays} 天";
-        kpiVals[0].AddThemeColorOverride("font_color", ep.TotalFuelGap == 0 ? ThemeTokens.Mint : ThemeTokens.Alert);
+        kpiVals[0].Name = "SeasonSupplyDays";
+        kpiVals[0].Text = ep.SuppliedDays is int supplied ? $"{supplied} / {ep.TotalDays} 天" : "旧档缺少天数";
+        kpiVals[0].AddThemeColorOverride("font_color", ep.FirstSupplyGapDay == 0 ? ThemeTokens.Mint : ThemeTokens.Alert);
         kpiVals[1].Text = $"{ep.SowingPercent}% ({ep.PlantedFuel:N0})";
         kpiVals[1].AddThemeColorOverride("font_color", ep.SowingPercent == 100 ? ThemeTokens.Mint : ThemeTokens.Alert);
         kpiVals[2].Text = $"{ep.EndPortFuel:N0} 份";
         kpiVals[3].Text = $"{ep.FinalSatisfaction:F2}";
 
-        findingsLabel.Text = string.Join("\n\n", ep.CausalFindings);
+        compareParent.Visible = ReadParent != null && session is { ParentBranchId: not null, InContinuation: false };
+        ShowParent(null);
         legacyLabel.Text = ep.LegacyCarryOvers.Length > 0
             ? "• " + string.Join("   ·   ", ep.LegacyCarryOvers)
             : "本季无额外基建遗留。";
@@ -177,9 +230,18 @@ public sealed partial class EpilogueView : Control
 
         baizeText.Text = ep.BaizeAdvice;
         retryBranchBtn.Disabled = ep.RecommendedRetryDay == null;
-        retryBranchBtn.Text = ep.RecommendedRetryDay is int d ? $"从 D{d} 前开分支 →" : "暂无回溯节点";
+        retryBranchBtn.Text = ep.RecommendedRetryDay is int d ? $"从 D{d} 开分支 →" : "暂无回溯节点";
 
-        foreach (var child in chronicleList.GetChildren()) child.QueueFree();
+        auditDetailLabel.Name = "ChronicleLedger";
+        foreach (var child in chronicleList.GetChildren())
+        {
+            chronicleList.RemoveChild(child);
+            child.QueueFree();
+        }
+        var scroll = chronicleList.GetParent<ScrollContainer>();
+        scroll.ScrollVertical = 0;
+        var focus = ep.FirstSupplyGapDay != 0 ? Array.Find(ep.Chronicle, c => c.Day == ep.FirstSupplyGapDay && c.Category == "预警")
+            : Array.Find(ep.Chronicle, c => c.IsWarning && c.Category == "调度") ?? Array.Find(ep.Chronicle, c => c.IsWarning);
         for (int i = 0; i < ep.Chronicle.Length; i++)
         {
             var entry = ep.Chronicle[i];
@@ -194,7 +256,9 @@ public sealed partial class EpilogueView : Control
             row.AddThemeStyleboxOverride("normal", st);
             row.AddThemeStyleboxOverride("hover", ThemeTokens.MakeFlat(entry.IsWarning ? new Color("532924") : new Color("1d4a52"), ThemeTokens.Gold, 4, 1));
             row.AddThemeStyleboxOverride("pressed", st);
+            row.Name = $"Chronicle{i}";
             row.Pressed += () => InspectChronicleDay(entry);
+            if (entry == focus) scroll.CallDeferred(ScrollContainer.MethodName.EnsureControlVisible, row);
             chronicleList.AddChild(row);
 
             ThemeTokens.MakeLabel(row, $"D{entry.Day:00}", 8, 3, 38, 16, 11, entry.IsWarning ? ThemeTokens.Alert : ThemeTokens.Gold, font);
@@ -203,8 +267,7 @@ public sealed partial class EpilogueView : Control
             ThemeTokens.MakeLabel(row, entry.Detail, 52, 20, 376, 16, 10, entry.IsWarning ? new Color("ffc9b9") : ThemeTokens.Dim, font);
         }
 
-        var firstWarn = Array.Find(ep.Chronicle, c => c.IsWarning);
-        if (firstWarn != null) InspectChronicleDay(firstWarn);
+        if (focus != null) InspectChronicleDay(focus);
         else auditDetailLabel.Text = "全季无异常警讯。点击任一条目可核查对应日期的只读账本摘要。";
 
         Visible = true;
@@ -212,6 +275,20 @@ public sealed partial class EpilogueView : Control
 
     private void InspectChronicleDay(ChronicleEntry entry)
     {
+        if (boundSession is { } session && session.World.Sowing is { } trace)
+        {
+            var rules = session.Scenario.Rules;
+            if (entry.Category == "调度" && entry.Day == rules.ReserveDay)
+            {
+                auditDetailLabel.Text = $"D{entry.Day} · 实际预留 {trace.Reserved:N0} · {trace.TrackSummary()} · 港发农区油 {trace.PortSent:N0}\n{trace.ArrivalSummary()}";
+                return;
+            }
+            if (entry.Category == "民生" && entry.Day == rules.SowDay)
+            {
+                auditDetailLabel.Text = $"D{entry.Day} · 自 D{rules.ReserveDay} 按时卸油 {trace.ReadyBySowing:N0} · 预留 {trace.FarmHeldAtSowing:N0} · 实播 {session.World.Planted:N0} · 迟到 {trace.Late:N0}\n{trace.ArrivalSummary()}";
+                return;
+            }
+        }
         var dayRep = boundSession?.History.FirstOrDefault(h => h.Day == entry.Day);
         if (dayRep != null)
         {

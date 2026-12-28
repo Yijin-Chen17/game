@@ -162,28 +162,39 @@ public static class SituationDirector
         }
 
         // 2. Build dual core objectives
-        int dayPct = Math.Clamp(w.Day * 100 / Math.Max(1, s.Duration), 0, 100);
+        int? supplied = w.FirstSupplyGap == null ? w.Day : w.SupplyFailures is { } failures ? w.Day - failures.Days : null;
+        string supplyStatus = w.FirstSupplyGap is int fg
+            ? $"D{fg} 首缺 · {w.SupplyFailures?.FirstCause ?? "明细缺失"}"
+            : $"已稳供 {w.Day} / {s.Duration} 日";
         var supplyGoal = new ObjectiveGoal(
             "goal_supply",
-            "基础交通连续保供",
-            w.FirstSupplyGap is int fg ? $"D{fg} 首次缺口（累计缺油 {w.TotalFuelGap:N0}）" : $"已稳供 {w.Day} / {s.Duration} 日",
-            dayPct,
+            "口粮、民电与交通保供",
+            supplyStatus,
+            Math.Clamp((supplied ?? 0) * 100 / Math.Max(1, s.Duration), 0, 100),
             w.Complete && w.FirstSupplyGap == null,
             w.FirstSupplyGap != null || freeFuel < 800,
-            "上海港自由油须持续覆盖每日基础交通与炼化需求，硬预留油不可动用。");
+            GrandSupplyRecord.SeasonSummary(w));
 
-        int farmFuelNow = w.Day >= r.SowDay ? w.Planted : farm.Fuel + w.InTransit.Where(b => b.Cargo == Cargo.Fuel && b.To == "A").Sum(b => b.Amount);
+        // Transit is a conditional upper bound. Even a previously delayed batch
+        // can only be unloaded on a future evening, then used the next morning.
+        var farmBatches = w.InTransit.Where(b => b.Cargo == Cargo.Fuel && b.To == "A" && b.Destination == "A").ToArray();
+        int Available(Shipment batch) => Math.Max(batch.Due, w.Day + 1) + 1;
+        int inTime = farmBatches.Where(b => Available(b) <= r.SowDay).Sum(b => b.Amount);
+        var late = farmBatches.Where(b => Available(b) > r.SowDay).OrderBy(Available).ToArray();
+        int farmFree = farm.Fuel - farm.Held;
+        int farmFuelNow = w.Day >= r.SowDay ? w.Planted : farmFree + inTime;
         int sowPct = Math.Clamp(farmFuelNow * 100 / Math.Max(1, r.FarmDemand), 0, 100);
         bool sowDone = w.Day >= r.SowDay && w.Planted >= r.FarmDemand;
         bool sowFailed = w.Day >= r.SowDay && w.Planted < r.FarmDemand;
         var sowGoal = new ObjectiveGoal(
             "goal_sowing",
             "春耕用油按时到位",
-            w.Day >= r.SowDay ? $"实播 {w.Planted:N0} / {r.FarmDemand:N0} 份" : $"已备/在途 {farmFuelNow:N0} / {r.FarmDemand:N0} 份",
+            w.Day >= r.SowDay ? $"实播 {w.Planted:N0} / {r.FarmDemand:N0} 份" :
+                farm.Held > 0 ? $"自由 {farmFree:N0} · 预留 {farm.Held:N0}" : $"已到 {farm.Fuel:N0} · 可赶上 {inTime:N0}",
             sowPct,
             sowDone,
             sowFailed || (w.Day >= r.ReserveDay && w.Day < r.SowDay && farmFuelNow < r.FarmDemand),
-            $"须在 3 月 5 日（D{r.SowDay}）晨前将 {r.FarmDemand:N0} 份燃油卸入内陆农区。");
+            $"D{r.SowDay} 晨需 {r.FarmDemand:N0} 份。在库 {farm.Fuel:N0}，预留 {farm.Held:N0}，在途预计能赶上 {inTime:N0}。以播种时自由库存为准。");
 
         // 3. Collect prioritized actionable alerts (max 3 shown on HUD)
         var alerts = new List<StrategicAlert>();
@@ -230,10 +241,13 @@ public static class SituationDirector
         {
             alerts.Add(new("alt_sow_urgent", AlertSeverity.Critical,
                 $"春耕尚缺 {r.FarmDemand - farmFuelNow:N0} 份燃油",
-                $"距播种截止仅剩 {r.SowDay - w.Day} 天，请立刻核查车次时刻表！",
-                "看时刻表", ActionTarget.Dispatch));
+                farm.Held > 0 ? $"农区预留 {farm.Held:N0} 份，播种后才释放" :
+                late.Length > 0
+                    ? $"晚到 {late.Sum(b => b.Amount):N0} · 最早 D{Available(late[0])} 晨可用"
+                    : $"D{r.SowDay - 1} 晚前需卸入农区",
+                "看时刻表", ActionTarget.Dispatch, "timetable"));
         }
-        else if (!w.Complete && w.Plan.ExtraGrain > 0 && w.Day < r.SowDay)
+        else if (!w.Complete && w.Plan.ExtraGrain > 0 && w.Day < r.ReserveDay)
         {
             alerts.Add(new("alt_grain_clash", AlertSeverity.Warning,
                 "加运粮食可能挤占油车轨道",
@@ -301,7 +315,7 @@ public static class SituationDirector
         var fuelGoal = new ObjectiveGoal(
             "gc_fuel",
             "国家能源与战备稳态",
-            $"燃油 {gc.Fuel:N0} · 战备 {gc.MilitaryReadinessPct}% · 断供 {gc.TotalShortageDays} 日",
+            $"燃油 {gc.Fuel:N0} · 战备 {gc.MilitaryReadinessPct}% · 缺供 {GrandSupplyRecord.Read(session.World, gc).Count}",
             Math.Clamp(gc.MilitaryReadinessPct, 0, 100),
             gc.Reached1949End && gc.TotalShortageDays == 0,
             gc.Fuel < 1000 || gc.ControlUnits < 15,

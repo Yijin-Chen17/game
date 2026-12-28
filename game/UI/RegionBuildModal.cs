@@ -86,8 +86,11 @@ public sealed partial class RegionBuildModal : ColorRect
         sheet.AddChild(cardsContainer);
     }
 
-    public void Open(WorldMapState mapState, string regionId, WorldSupplyCost supply)
+    private bool inContinuation;
+
+    public void Open(WorldMapState mapState, string regionId, WorldSupplyCost supply, bool continuation = false)
     {
+        inContinuation = continuation;
         state = mapState;
         availableSupply = supply;
         if (WorldMapEngine.GetRegionController(atlas, mapState, regionId) == WorldMapEngine.PlayerNationCode)
@@ -99,9 +102,10 @@ public sealed partial class RegionBuildModal : ColorRect
         Render();
     }
 
-    public void RefreshState(WorldMapState mapState, WorldSupplyCost supply)
+    public void RefreshState(WorldMapState mapState, WorldSupplyCost supply, bool continuation = false)
     {
         if (!Visible) return;
+        inContinuation = continuation;
         state = mapState;
         availableSupply = supply;
         if (WorldMapEngine.GetRegionController(atlas, mapState, selectedRegionId) != WorldMapEngine.PlayerNationCode)
@@ -120,19 +124,19 @@ public sealed partial class RegionBuildModal : ColorRect
         var natBonus = RegionDevelopmentEngine.EvaluateNationalBonus(atlas, state);
         var activeBuilds = RegionDevelopmentEngine.GetActiveBuilds(state);
 
-        titleLabel.Text = $"{reg.Name}  ·  区域建设与资源挖掘";
-        supplyLabel.Text = $"可用工业品 {availableSupply.Goods:N0} 件   ·   自由燃油 {availableSupply.Fuel:N0} 份   ·   建造提速 +{natBonus.BuildSpeedBonusPct}%";
+        titleLabel.Text = $"{reg.Name}  ·  区域建设与开发";
+        supplyLabel.Text = $"可用工业品 {availableSupply.Goods:N0} 件   ·   自由燃油 {availableSupply.Fuel:N0} 份   ·   建设速度 {natBonus.BuildSpeedBonusPct:+0;-0;0}%";
 
         nationalBonusLabel.Text = natBonus.HasAny
             ? $"每日产油 +{natBonus.DailyFuel} 份   ·   工业品 +{natBonus.DailyGoods} 件\n每日主粮 +{natBonus.DailyGrain} 份   ·   电网 +{natBonus.PowerMwBonus} MW\n军力上限 +{natBonus.MilitaryCapBonus}   ·   续局财政 +{natBonus.DailyTreasury}/日\n已建成设施 {natBonus.TotalCompletedLevels} 级 · 并发槽位 {natBonus.MaxBuildSlots} 席"
-            : "尚未建成任何区域开发设施。\n建议优先在「中西部腹地 / 华北东北」开展能源勘探缓解油荒，或在「华东长三角」扩建现代工业园区加快全国建造！";
+            : "尚未建成任何区域开发设施。\n缺油时优先勘探西北与青藏。想提高建造速度，可先在华东长三角建设工业园。";
 
         int effOil = RegionDevelopmentEngine.GetEffectiveRegionOilYield(atlas, state, selectedRegionId);
         int effInd = RegionDevelopmentEngine.GetEffectiveRegionIndustryYield(atlas, state, selectedRegionId);
         int fortPct = RegionDevelopmentEngine.GetRegionFortBonusPct(state, selectedRegionId);
         string prosp = dev.Prospected ? "已探明油气脉 ✓" : "待勘探";
         regionSpecialtyLabel.Text = $"地质禀赋：{RegionDevelopmentEngine.RegionSpecialtyLabel(reg)}   |   当前产油 {effOil} · 工业 {effInd} · 守备+{fortPct}% · {prosp}";
-        queueTitleLabel.Text = $"全国施工队列 ({activeBuilds.Length}/{natBonus.MaxBuildSlots})   ·   建设工业园区达 2 级即可解锁第 3 施工槽位";
+        queueTitleLabel.Text = $"全国施工队列  {activeBuilds.Length} / {natBonus.MaxBuildSlots}     ·     工业园累计 2 级增加一席，完成「跨区工业大动脉」再增加一席";
 
         RenderRegionList(activeBuilds);
         RenderQueue(activeBuilds, natBonus.MaxBuildSlots);
@@ -191,31 +195,32 @@ public sealed partial class RegionBuildModal : ColorRect
             var empty = new Panel { Position = Vector2.Zero, Size = new(768, 78) };
             empty.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("0b2025"), new Color("d7b06b30"), 5, 1));
             queueContainer.AddChild(empty);
-            ThemeTokens.MakeLabel(empty, "当前全国施工队列空闲（0/" + maxSlots + "）—— 点击下方任意设施卡片即可立即开工，逐日推进自动竣工投产。",
+            ThemeTokens.MakeLabel(empty, "当前全国施工队列空闲（0/" + maxSlots + "）—— 选择下方设施预览成本和收益，确认开工后按日推进。",
                 16, 24, 736, 28, 13, ThemeTokens.Dim, font, HorizontalAlignment.Center);
             return;
         }
 
-        int slotW = activeBuilds.Length <= 2 ? 378 : 250;
+        int slotW = (768 - (activeBuilds.Length - 1) * 8) / activeBuilds.Length;
         for (int i = 0; i < activeBuilds.Length; i++)
         {
             var b = activeBuilds[i];
             var spec = RegionDevelopmentEngine.Spec(b.Kind);
             string regName = atlas.FindRegion(b.RegionId)?.Name ?? b.RegionId;
-            var card = new Panel { Position = new(i * (slotW + 10), 0), Size = new(slotW, 80) };
+            var card = new Panel { Position = new(i * (slotW + 8), 0), Size = new(slotW, 80) };
             card.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("123239"), ThemeTokens.Gold, 5, 1));
             queueContainer.AddChild(card);
 
-            ThemeTokens.MakeLabel(card, $"{regName} · {spec.Name} Lv.{b.TargetLevel}", 10, 6, slotW - 84, 20, 12, ThemeTokens.GoldBright, font);
+            string label = slotW < 280 ? $"{regName} · {spec.ShortTag}" : $"{regName} · {spec.Name} {b.TargetLevel} 级";
+            ThemeTokens.MakeLabel(card, label, 8, 6, slotW - 64, 20, 12, ThemeTokens.GoldBright, font);
             string buildId = b.Id;
-            ThemeTokens.MakeButton(card, "中止", slotW - 68, 6, 58, 24, 11, font,
+            ThemeTokens.MakeButton(card, "中止", slotW - 50, 6, 44, 24, 11, font,
                 () => CancelBuildRequested?.Invoke(buildId), danger: true);
 
             // Progress bar
             float barW = slotW - 20;
             card.AddChild(new ColorRect { Position = new(10, 34), Size = new(barW, 10), Color = new Color("08191e"), MouseFilter = MouseFilterEnum.Ignore });
             card.AddChild(new ColorRect { Position = new(10, 34), Size = new(barW * b.ProgressPct / 100f, 10), Color = ThemeTokens.Mint, MouseFilter = MouseFilterEnum.Ignore });
-            ThemeTokens.MakeLabel(card, $"进度 {b.ProgressPct}%  ·  剩余 {b.DaysRemaining} 日（中止退还 50% 工业品）",
+            ThemeTokens.MakeLabel(card, $"{b.ProgressPct}%   ·   剩余 {b.DaysRemaining} 日",
                 10, 50, slotW - 20, 22, 11, ThemeTokens.Foreground, font);
         }
     }
@@ -249,8 +254,8 @@ public sealed partial class RegionBuildModal : ColorRect
             ThemeTokens.MakeLabel(card, $"{pips}  Lv.{curLv}/{RegionDevelopmentEngine.MaxBuildingLevel}", 278, 8, 104, 22, 12,
                 maxed ? ThemeTokens.GoldBright : curLv > 0 ? ThemeTokens.Mint : ThemeTokens.Dim, font, HorizontalAlignment.Right);
 
-            string yieldText = FormatYieldLine(reg, spec.Kind);
-            ThemeTokens.MakeLabel(card, yieldText, 12, 34, 370, 38, 12, ThemeTokens.Mint, font,
+            string yieldText = maxed ? spec.EffectSummary : FormatYieldLine(atlas, state, reg, spec.Kind, inContinuation);
+            ThemeTokens.MakeLabel(card, yieldText, 12, 34, 370, 38, 13, ThemeTokens.Mint, font,
                 HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
 
             string costText = maxed
@@ -263,7 +268,7 @@ public sealed partial class RegionBuildModal : ColorRect
                 : inQueue != null ? $"施工中 · {inQueue.ProgressPct}%（剩 {inQueue.DaysRemaining} 日）"
                 : queueFull ? $"施工队列已满 ({activeBuilds.Length}/{maxSlots})"
                 : !canAfford ? "库存资源不足"
-                : $"开工建设 Lv.{curLv + 1}  →";
+                : $"预览建设  ·  {curLv + 1} 级  →";
             var captureKind = spec.Kind;
             var buildBtn = ThemeTokens.MakeButton(card, btnText, 12, 100, 370, 30, 12, font,
                 () => BuildRequested?.Invoke(reg.Id, captureKind), primary: canStart);
@@ -271,23 +276,28 @@ public sealed partial class RegionBuildModal : ColorRect
         }
     }
 
-    private static string FormatYieldLine(WorldRegionDef reg, RegionBuildingKind kind)
+    internal static string FormatYieldLine(WorldAtlas atlas, WorldMapState state, WorldRegionDef reg, RegionBuildingKind kind, bool continuation = false)
     {
-        var (fuel, goods, grain, powerMw, fortPct) = RegionDevelopmentEngine.ComputeSingleLevelDelta(reg, kind);
+        if (CivilInvestmentPlanningReader.IsCivilKind(kind))
+            return $"竣工规则输入：{CivilInvestmentPlanningReader.FormatPhaseRuleInput(atlas, state, reg.Id, kind, continuation)}";
+        var prior = RegionDevelopmentEngine.EvaluateNationalBonus(atlas, state);
+        var next = RegionDevelopmentEngine.PreviewCompletedLevel(atlas, state, reg.Id, kind);
+        int oil = next.DailyFuel - prior.DailyFuel;
         return kind switch
         {
             RegionBuildingKind.OilProspecting =>
-                $"本区每级：自主产油 +{fuel} 份/日" + (RegionDevelopmentEngine.GetOilAffinityPct(reg) > 120 ? "（★ 富矿勘探加成！）" : "（首级触发地质勘探 +4/日）"),
+                $"每日燃油 +{oil}" + (RegionDevelopmentEngine.GetRegionDev(state, reg.Id).Prospected ? "" : "  ·  已含首次勘探增产"),
             RegionBuildingKind.IndustrialPark =>
-                $"本区每级：工业品 +{goods} 件/日 · 财政 +12/日 · 全国建造提速 +10%" + (RegionDevelopmentEngine.GetIndustryAffinityPct(reg) > 115 ? " ★" : ""),
+                $"每日工业品 +{next.DailyGoods - prior.DailyGoods}  ·  建设速度 +{next.BuildSpeedBonusPct - prior.BuildSpeedBonusPct}%  ·  续局财政 +{next.DailyTreasury - prior.DailyTreasury}/日" +
+                (next.MaxBuildSlots > prior.MaxBuildSlots ? "  ·  施工位 +1" : ""),
             RegionBuildingKind.PowerGrid =>
-                $"本区每级：全国供电 +{powerMw} MW · 电气替代节油 +{fuel} 份/日",
+                $"电网 +{next.PowerMwBonus - prior.PowerMwBonus} MW  ·  每日节油 {oil}  ·  续局财政 +{next.DailyTreasury - prior.DailyTreasury}/日",
             RegionBuildingKind.GranaryFarm =>
-                $"本区每级：主粮 +{grain} 份/日 · 民生满意度缓冲 +0.02/日",
+                $"每日主粮 +{next.DailyGrain - prior.DailyGrain}  ·  满意度 +0.02/日",
             RegionBuildingKind.ArsenalDock =>
-                "本区每级：国家军力上限 +18 · 驻区编队每日组织度/完好恢复大幅提速",
+                "军力上限 +18  ·  加快驻区部队的组织度与装备恢复",
             RegionBuildingKind.Fortification =>
-                $"本区每级：区域驻防战力永久 +{fortPct}%（满级 +54%），强力克制敌军反攻",
+                "当地驻防战力 +18%  ·  满级累计 +54%",
             _ => ""
         };
     }

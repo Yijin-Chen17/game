@@ -106,6 +106,9 @@ public sealed partial class ObjectiveHudWidget : Panel
                 var g = brief.Goals[i];
                 goalRows[i].Title.Text = g.Title;
                 goalRows[i].Progress.Text = g.ProgressText;
+                goalRows[i].Progress.Name = $"ObjectiveProgress{i}";
+                goalRows[i].Progress.MouseFilter = MouseFilterEnum.Pass;
+                goalRows[i].Progress.TooltipText = g.Hint;
                 Color c = g.Completed ? ThemeTokens.Mint : g.AtRisk ? ThemeTokens.Alert : ThemeTokens.Gold;
                 goalRows[i].Progress.AddThemeColorOverride("font_color", c);
                 goalRows[i].Fill.Color = c;

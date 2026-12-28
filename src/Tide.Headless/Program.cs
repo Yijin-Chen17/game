@@ -9,7 +9,8 @@ try
     bool packCheckMode = args.Length > 0 && string.Equals(args[0], "packcheck", StringComparison.OrdinalIgnoreCase);
     bool benchMode = args.Length > 0 && string.Equals(args[0], "bench", StringComparison.OrdinalIgnoreCase);
     bool balanceMode = args.Length > 0 && string.Equals(args[0], "balance", StringComparison.OrdinalIgnoreCase);
-    int startIdx = (packCheckMode || benchMode || balanceMode) ? 1 : 0;
+    var civilCommand = CivilAuditCommand.Find(args.FirstOrDefault());
+    int startIdx = civilCommand != null || packCheckMode || benchMode || balanceMode ? 1 : 0;
 
     string path = Path.Combine(AppContext.BaseDirectory, "content", "base", Scenario.FileName);
     string theaterPath = Path.Combine(AppContext.BaseDirectory, "content", "scenarios", TheaterTopology.FileName);
@@ -51,6 +52,7 @@ try
                 Console.WriteLine("Tide.Headless packcheck [--content FILE] --mods DIR1,DIR2 [--trace TARGET_ID] [--json]");
                 Console.WriteLine("Tide.Headless bench [--case P0|W1|W2|W3|ALL] [--seed 1936] [--runs 5] [--scale 1.0] [--out FILE]");
                 Console.WriteLine("Tide.Headless balance [--out FILE]");
+                CivilAuditCommand.PrintHelp();
                 return 0;
             default: throw new ArgumentException($"未知参数 {args[i]}");
         }
@@ -100,6 +102,9 @@ try
         }
         return passed ? 0 : 2;
     }
+
+    if (civilCommand != null)
+        return civilCommand.Run(new CivilAuditArgs(baseScenario, theaterPath, planId ?? "port-escort", days, output));
 
     if (balanceMode)
     {

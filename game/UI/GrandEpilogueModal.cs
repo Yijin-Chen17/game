@@ -18,6 +18,7 @@ public sealed partial class GrandEpilogueModal : Control
     private readonly Panel verdictBox;
     private readonly Label[] kpiVals = new Label[4];
     private readonly Label chaptersLbl, outlookLbl;
+    private readonly ScrollContainer chaptersScroll;
     private readonly VBoxContainer beastsBox;
 
     public event Action? SaveRequested;
@@ -71,8 +72,15 @@ public sealed partial class GrandEpilogueModal : Control
         ThemeTokens.MakeLabel(sheet, "本局《潮汐史册》摘要", 22, 14, 300, 24, 16, ThemeTokens.PaperInk, font);
         sheet.AddChild(new ColorRect { Position = new(22, 42), Size = new(574, 1), Color = ThemeTokens.PaperRule });
 
-        chaptersLbl = ThemeTokens.MakeLabel(sheet, "", 22, 54, 574, 312, 14, new Color("223d3e"), font,
+        chaptersScroll = new ScrollContainer
+        {
+            Name = "GrandChapters", Position = new(22, 54), Size = new(574, 312),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
+        };
+        sheet.AddChild(chaptersScroll);
+        chaptersLbl = ThemeTokens.MakeLabel(chaptersScroll, "", 0, 0, 554, 312, 14, new Color("223d3e"), font,
             HorizontalAlignment.Left, VerticalAlignment.Top, wrap: true);
+        chaptersLbl.SizeFlagsHorizontal = SizeFlags.ExpandFill;
 
         sheet.AddChild(new ColorRect { Position = new(22, 376), Size = new(574, 1), Color = ThemeTokens.PaperRule });
         outlookLbl = ThemeTokens.MakeLabel(sheet, "", 22, 386, 574, 38, 12, ThemeTokens.Vermilion, font,
@@ -110,10 +118,12 @@ public sealed partial class GrandEpilogueModal : Control
         kpiVals[0].Text = ep.WorldOrderTitle;
         kpiVals[1].Text = $"{ep.EndFuel:N0} / {ep.EndControlUnits:N0}";
         kpiVals[2].Text = $"{ep.EndTreasury:N0}";
-        kpiVals[3].Text = $"{ep.FinalSatisfaction:F2} · {ep.ShortageDays}日";
+        kpiVals[3].Name = "GrandSupplyDays";
+        kpiVals[3].Text = $"{ep.FinalSatisfaction:F2} · {GrandSupplyRecord.Name(ep.ShortageDays)}";
         kpiVals[3].AddThemeColorOverride("font_color", ep.ShortageDays == 0 ? ThemeTokens.Mint : ThemeTokens.Amber);
 
         chaptersLbl.Text = string.Join("\n\n", ep.Chapters);
+        chaptersScroll.ScrollVertical = 0;
         outlookLbl.Text = ep.Outlook1950s;
 
         foreach (var child in beastsBox.GetChildren()) child.QueueFree();

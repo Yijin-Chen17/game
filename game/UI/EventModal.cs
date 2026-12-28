@@ -126,6 +126,7 @@ public sealed partial class EventModal : Control
         // Footer: preview + action buttons
         page.AddChild(new ColorRect { Position = new(38, 560), Size = new(620, 1), Color = ThemeTokens.PaperRule });
         previewLabel = ThemeTokens.MakeLabel(page, "", 38, 568, 620, 22, 13, ThemeTokens.PaperInk, font);
+        previewLabel.Name = "TelegramPreview";
 
         deferBtn = ThemeTokens.MakeButton(page, "暂缓并查看地图", 38, 594, 156, 36, 13, font, () =>
         {
@@ -149,6 +150,7 @@ public sealed partial class EventModal : Control
             HideModal();
             OptionConfirmed?.Invoke(ev, opt);
         }, active: true, onPaper: true);
+        confirmBtn.Name = "TelegramConfirm";
     }
 
     public void Open(ScenarioEvent ev, int preselectIndex = -1, bool instantReveal = false)
@@ -279,7 +281,13 @@ public sealed partial class EventModal : Control
 
     private void RebuildOptions()
     {
-        foreach (var child in optionsHost.GetChildren()) child.QueueFree();
+        // Two telegrams can open in one frame. Detach the prior controls now so
+        // stale clicks and automatic node renames cannot reach the next decision.
+        foreach (var child in optionsHost.GetChildren())
+        {
+            optionsHost.RemoveChild(child);
+            child.QueueFree();
+        }
         optionWidgets.Clear();
         if (current == null) return;
 
@@ -300,6 +308,7 @@ public sealed partial class EventModal : Control
                 Disabled = !opt.Enabled,
                 MouseDefaultCursorShape = opt.Enabled ? CursorShape.PointingHand : CursorShape.Forbidden
             };
+            btn.Name = $"TelegramOption{idx}";
             btn.Pressed += () => SelectOption(idx);
             optionsHost.AddChild(btn);
 

@@ -270,6 +270,12 @@ public class M2SessionTests
             var pre = SaveStore.Preflight(v1File, s);
             Assert.Equal(PreflightStatus.NeedsMigration, pre.Status);
 
+            var selected = SaveStore.ListSaves(dir).Single(e => e.Path == v1File);
+            Assert.Equal(45, selected.Header.Day);
+            Assert.Equal(world.CurrentDate, selected.Header.Date);
+            var fromList = SaveStore.LoadSelected(selected, PackCompiler.BaseOnly(s));
+            Assert.True(fromList.WasMigrated);
+            Assert.Equal(45, fromList.Session.StrategicDay);
             var loaded = SaveStore.Load(v1File, s);
             Assert.True(loaded.WasMigrated);
             Assert.Equal(45, loaded.Session.World.Day);

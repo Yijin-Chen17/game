@@ -17,7 +17,7 @@ namespace Tide.Client;
 public partial class Main : Control
 {
     private enum DrawerMode { None, Dispatch, Cabinet, Inbox, Diplomacy, Military, Governance, Vision, Theater, Grand, Archive, Presets, Mods }
-    private enum DispatchSheetTab { Comparison, Timetable }
+    private enum DispatchSheetTab { Comparison, Timetable, Power }
 
     private readonly double[] seconds = [8, 4, 2, 1, .25];
     private Scenario baseScenario = null!;
@@ -37,6 +37,9 @@ public partial class Main : Control
     private MapCanvas mapCanvas = null!;
     private WorldMapCanvas worldMapCanvas = null!;
     private TooltipCard tooltip = null!;
+    private Panel satisfactionPill = null!;
+    private int watchingKpi = -1;
+    private readonly List<Panel> stockPills = [];
     private ActionFeedbackHub actionFeedback = null!;
     private AudioManager audioManager = null!;
     private UserSettings userSettings = new();
@@ -58,6 +61,7 @@ public partial class Main : Control
     private FormationDeploymentView deploymentView = null!;
     private RegionBuildModal regionBuildModal = null!;
     private NationalPolicyModal policyModal = null!;
+    private TradeDesk tradeDesk = null!;
     private Button policyPillBtn = null!;
     private WorldOrders worldActionPanel = null!;
     private Button objective = null!;
@@ -67,6 +71,10 @@ public partial class Main : Control
     private DiplomacyView diplomacyView = null!;
     private MilitaryView militaryView = null!;
     private GovernanceView governanceView = null!;
+    private CivilFacilityPreviewView civilFacilityPreview = null!;
+    private CivilEconomyOverviewView civilEconomyOverview = null!;
+    private CivilInvestmentPlanningView civilInvestmentPlanning = null!;
+    private CivilInvestmentOpportunityView civilInvestmentOpportunity = null!;
     private VisionArchiveView visionView = null!;
     private TheaterMapView theaterView = null!;
     private GrandCampaignView grandView = null!;
@@ -144,8 +152,11 @@ public partial class Main : Control
     private Button btnCommit = null!, btnDiscard = null!;
     private Label dispRevision = null!, dispQueueInfo = null!, dispFeedback = null!;
     private Label fcHeader = null!, fcFirstDiff = null!;
+    private Button fcReserveTrial = null!;
     private ForecastBarsView fcBars = null!;
     private TimetableView fcTimetable = null!;
+    private PowerPriorityView fcPower = null!;
+    private Button btnTabPower = null!;
     private DispatchSheetTab sheetTab = DispatchSheetTab.Comparison;
 
     // Archive & Branch drawer
@@ -172,8 +183,6 @@ public partial class Main : Control
     private int speed = 3, planIndex;
     private double elapsed;
     private long nextBranchId = 2;
-    private int manualOrderSeq;
-    private readonly List<string> manualOrders = [];
 
     // Draft + async forecast
     private string draftContract = "port";
@@ -186,6 +195,8 @@ public partial class Main : Control
     private int forecastHorizon = 90;
     private long forecastToken;
     private CancellationTokenSource? forecastCts;
+    private CampaignSession? forecastSource;
+    private ForecastRequest? forecastRequest;
     private ForecastComparison? activeForecast;
     private bool forecastPending;
     private string lastFeedback = "";
@@ -251,32 +262,7 @@ public partial class Main : Control
             if (args.Any(a => a.StartsWith("--capture", StringComparison.Ordinal))) worldMapMode = false;
             if (args.Contains("--smoke")) Smoke();
             else if (args.Contains("--audit-ui")) AuditUiButtons();
-            else if (args.Contains("--capture-prologue")) CapturePrologue();
-            else if (args.Contains("--capture-cabinet-lore")) CaptureCabinetLore();
-            else if (args.Contains("--capture-grand-epilogue")) CaptureGrandEpilogue();
-            else if (args.Contains("--capture-opening")) CaptureOpening();
-            else if (args.Contains("--capture-mainmenu")) CaptureMainMenu();
-            else if (args.Contains("--capture-worldmap") || args.Contains("--capture-deployment")) CaptureWorldMap(args.Contains("--capture-deployment"));
-            else if (args.Contains("--capture-tutorial")) CaptureTutorial();
-            else if (args.Contains("--capture-playtest")) CapturePlaytest();
-            else if (args.Contains("--capture-grand-crisis")) CaptureGrandCrisis();
-            else if (args.Contains("--capture-grand")) CaptureGrand();
-            else if (args.Contains("--capture-theater")) CaptureTheater();
-            else if (args.Contains("--capture-vision")) CaptureVision();
-            else if (args.Contains("--capture-governance")) CaptureGovernance();
-            else if (args.Contains("--capture-military")) CaptureMilitary();
-            else if (args.Contains("--capture-diplomacy")) CaptureDiplomacy();
-            else if (args.Contains("--capture-mods")) CaptureMods();
-            else if (args.Contains("--capture-council")) CaptureCouncil();
-            else if (args.Contains("--capture-inbox")) CaptureInbox();
-            else if (args.Contains("--capture-telegram")) CaptureTelegram();
-            else if (args.Contains("--capture-epilogue")) CaptureEpilogue();
-            else if (args.Contains("--capture-m3")) CaptureM3();
-            else if (args.Contains("--capture-cabinet")) CaptureCabinet();
-            else if (args.Contains("--capture-saves")) CaptureSaves();
-            else if (args.Contains("--capture-m2")) CaptureM2();
-            else if (args.Contains("--capture")) Capture();
-            else OpenMainMenu(inGamePauseMode: false);
+            else if (!TryStartCapture(args)) OpenMainMenu(inGamePauseMode: false);
         }
         catch (Exception ex)
         {
@@ -384,7 +370,7 @@ public partial class Main : Control
         AddChild(cabinetView);
 
         newsInboxView = new NewsInboxView(font);
-        newsInboxView.OpenEventRequested += ev => { SetDrawer(DrawerMode.None); eventModal.Open(ev); Refresh(); };
+        newsInboxView.OpenEventRequested += ev => { SetDrawer(DrawerMode.None); OpenTelegram(ev); Refresh(); };
         newsInboxView.OpenEpilogueRequested += () => { SetDrawer(DrawerMode.None); epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session); };
         newsInboxView.ForkCheckpointRequested += (cpDay, lbl) => ConfirmForkCheckpoint(cpDay, lbl, () => SetDrawer(DrawerMode.None));
         newsInboxView.CloseRequested += () => SetDrawer(DrawerMode.None);
@@ -407,8 +393,11 @@ public partial class Main : Control
         militaryView.CloseRequested += () => SetDrawer(DrawerMode.None);
         AddChild(militaryView);
 
-        governanceView = new GovernanceView(font, cabinetPortraits[1], cabinetPortraits[4]);
+        governanceView = new GovernanceView(font, cabinetPortraits[1], cabinetPortraits[4], eastAsiaMap, worldAtlas, () => session);
         governanceView.DirectiveCommitted += OnGovernanceDirectiveCommitted;
+        governanceView.BankReceiptRequested += ShowBankReceipt;
+        governanceView.CivilFacilityPreviewRequested += OpenCivilFacilityPreview;
+        governanceView.CivilEconomyOverviewRequested += OpenCivilEconomyOverview;
         governanceView.CloseRequested += () => SetDrawer(DrawerMode.None);
         AddChild(governanceView);
 
@@ -426,6 +415,14 @@ public partial class Main : Control
         grandView.AdvanceRequested += OnGrandAdvance;
         grandView.DecisionChosen += OnGrandDecisionChosen;
         grandView.ProjectStartRequested += OnGrandProjectStart;
+        grandView.UrbanTimingRequested += (source, revision) =>
+        {
+            if (drawer != DrawerMode.Grand || source != session || session.CurrentRevision != revision ||
+                session.GrandCampaign is not { Active: true, PendingDecision: null } state ||
+                !GovernanceForecast.BuildingUrbanGrid(state)) return;
+            SetDrawer(DrawerMode.Governance);
+            governanceView.PreviewUrbanTiming();
+        };
         grandView.OpenGrandEpilogueRequested += () =>
         {
             if (session.GrandCampaign is { Active: true })
@@ -472,6 +469,7 @@ public partial class Main : Control
         AddChild(eventModal);
 
         epilogueView = new EpilogueView(font, cabinetPortraits);
+        epilogueView.ReadParent = child => SeasonBranchReview.Read(saveDir, child);
         epilogueView.RetryBranchRequested += (cpDay, lbl) => ConfirmForkCheckpoint(cpDay, lbl);
         epilogueView.ContinueGrandCampaignRequested += OpenGrandCampaign;
         epilogueView.SaveEpilogueRequested += QuickSave;
@@ -511,10 +509,49 @@ public partial class Main : Control
             Refresh();
         };
         AddChild(regionBuildModal);
+        tradeDesk = new TradeDesk(font, worldAtlas);
+        tradeDesk.Confirmed += (kind, code) =>
+        {
+            var (_, result) = session.ApplyWorldMapAction(worldAtlas, kind, code);
+            playing = false;
+            audioManager?.Play(result.Success ? SfxKind.Stamp : SfxKind.Error);
+            if (result.Success && worldMapMode && drawer == DrawerMode.None)
+            {
+                var current = result.State;
+                if (current.RegionControllers.GetValueOrDefault(selectedWorldRegion) != code)
+                    selectedWorldRegion = WorldMapEngine.GetControlledRegions(worldAtlas, current, code).FirstOrDefault()?.Id ?? selectedWorldRegion;
+                inspectorOpen = true;
+            }
+            SetFeedback(result.Message, !result.Success);
+            Refresh();
+        };
+        AddChild(tradeDesk);
 
         deploymentView = new FormationDeploymentView(font, worldAtlas);
         deploymentView.Confirmed += OnFormationRedeploy;
         AddChild(deploymentView);
+
+        civilFacilityPreview = new CivilFacilityPreviewView(font);
+        AddChild(civilFacilityPreview);
+        civilEconomyOverview = new CivilEconomyOverviewView(font);
+        civilEconomyOverview.PreviewRequested += () => { civilEconomyOverview.Close(); OpenCivilFacilityPreview(); };
+        civilEconomyOverview.PlanningRequested += OpenCivilInvestmentPlanning;
+        AddChild(civilEconomyOverview);
+        civilInvestmentPlanning = new CivilInvestmentPlanningView(font);
+        civilInvestmentPlanning.ReturnRequested += ReturnFromCivilPlanning;
+        civilInvestmentPlanning.RegionRequested += regionId => { civilInvestmentPlanning.Close(); OpenRegionBuild(regionId); };
+        civilInvestmentPlanning.NationalRequested += () =>
+        {
+            governanceView.PreserveDraftForQuote(session);
+            SetDrawer(DrawerMode.Grand);
+            grandView.ShowProjects();
+        };
+        civilInvestmentPlanning.OpportunityRequested += OpenCivilInvestmentOpportunity;
+        AddChild(civilInvestmentPlanning);
+        civilInvestmentOpportunity = new CivilInvestmentOpportunityView(font);
+        civilInvestmentOpportunity.ReturnRequested += ReturnFromCivilOpportunity;
+        civilInvestmentOpportunity.QuoteRequested += OpenComparedProjectQuote;
+        AddChild(civilInvestmentOpportunity);
 
         // Layer 4: Non-blocking Tooltip & KPI/Vignette Feedback Layers (MouseFilter = Ignore)
         tooltip = new TooltipCard(font);
@@ -554,7 +591,7 @@ public partial class Main : Control
             actionFeedback.Push("已返回当前战局。", FeedbackTone.Info, playSound: false);
             Refresh();
         };
-        mainMenuView.LoadSaveRequested += path => ConfirmLoadSave(path, fromTitleMenu: mainMenuView.Visible && !mainMenuView.IsPauseMode);
+        mainMenuView.LoadSaveRequested += entry => ConfirmLoadSave(entry, fromTitleMenu: mainMenuView.Visible && !mainMenuView.IsPauseMode);
         mainMenuView.DeleteSaveRequested += DeleteSaveByPath;
         mainMenuView.QuickSaveNamedRequested += QuickSaveNamed;
         mainMenuView.StartNewGameRequested += StartNewGameFromMenu;
@@ -673,13 +710,16 @@ public partial class Main : Control
             }
 
             int idx = i;
+            if (idx == 4) satisfactionPill = pill; else stockPills.Add(pill);
             pill.MouseEntered += () =>
             {
+                watchingKpi = idx;
                 pill.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("184248ee"), ThemeTokens.Brass, 5, 1));
                 tooltip.ShowAt(BuildKpiTooltip(idx), pill.GlobalPosition + new Vector2(0, 44));
             };
             pill.MouseExited += () =>
             {
+                if (watchingKpi == idx) watchingKpi = -1;
                 pill.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("113036cc"), new Color("d7b06b38"), 5, 1));
                 tooltip.HideCard();
             };
@@ -770,7 +810,7 @@ public partial class Main : Control
                     return;
                 }
                 if (ScenarioEvents.GetPendingDecision(session) is { } pending && pending.TargetDay == m.Day)
-                    eventModal.Open(pending);
+                    OpenTelegram(pending);
                 else if (m.Target == DrawerMode.Dispatch)
                     SetDrawer(DrawerMode.Dispatch);
                 else
@@ -859,9 +899,9 @@ public partial class Main : Control
         telegramUnreadDot.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(ThemeTokens.Alert, ThemeTokens.PaperLight, 5, 1));
         telegramRailBtn.AddChild(telegramUnreadDot);
 
-        // Compact 3-button utility rail below primary commands (Grand Strategy, Archives, System Modal)
+        // Compact utility rail below primary commands.
         // Low-frequency tools (Mods M, Guide F1, Audio/Display Settings, Restart) now live inside System / Settings.
-        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 140), ZIndex = 30 };
+        var utilRail = new Panel { Position = new(14, 554), Size = new(72, 184), ZIndex = 30 };
         utilRail.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(new Color("091c20e8"), ThemeTokens.BrassLine, 8, 1, 8));
         AddChild(utilRail);
 
@@ -873,7 +913,9 @@ public partial class Main : Control
         archBtn.TooltipText = "国家存档与时间线回溯分支 (L)";
         railBtns[DrawerMode.Archive] = archBtn;
 
-        menuQuickBtn = ThemeTokens.MakeButton(utilRail, "系统", 6, 96, 60, 36, 11, font, OpenPauseSystemModal);
+        var tradeButton = ThemeTokens.MakeButton(utilRail, "商路 R", 6, 96, 60, 38, 11, font, () => OpenTrade());
+        tradeButton.TooltipText = "查看全国商路、调整易货安排和派出外交使团";
+        menuQuickBtn = ThemeTokens.MakeButton(utilRail, "系统", 6, 140, 60, 36, 11, font, OpenPauseSystemModal);
         menuQuickBtn.TooltipText = "打开战局系统弹窗：设置、指南(F1)、扩展包(M)、重开或返回主菜单 (Esc)";
     }
 
@@ -900,7 +942,10 @@ public partial class Main : Control
             case ActionTarget.EventModal:
                 if (!MaybeOpenPendingEvent()) SetDrawer(DrawerMode.Inbox);
                 break;
-            case ActionTarget.Dispatch: SetDrawer(DrawerMode.Dispatch); break;
+            case ActionTarget.Dispatch:
+                if (alert.TargetArg == "timetable") sheetTab = DispatchSheetTab.Timetable;
+                SetDrawer(DrawerMode.Dispatch);
+                break;
             case ActionTarget.Cabinet: SetDrawer(DrawerMode.Cabinet); break;
             case ActionTarget.Inbox: SetDrawer(DrawerMode.Inbox); break;
             case ActionTarget.Diplomacy: SetDrawer(DrawerMode.Diplomacy); break;
@@ -1066,6 +1111,7 @@ public partial class Main : Control
             }
             Refresh();
         };
+        worldActionPanel.TradeRequested += code => OpenTrade(code);
         worldActionPanel.DeploymentRequested += OpenDeployment;
         worldActionPanel.BuildRequested += OpenRegionBuild;
         worldActionPanel.ContractRequested += OpenContract;
@@ -1288,9 +1334,14 @@ public partial class Main : Control
         sheet.AddThemeStyleboxOverride("panel", ThemeTokens.MakePanel(ThemeTokens.Paper, ThemeTokens.PaperBorder, 6, 2, 10));
         dispatchPanel.AddChild(sheet);
 
-        btnTabCompare = ThemeTokens.MakeButton(sheet, "方案对比", 16, 10, 82, 24, 12, font, () => { sheetTab = DispatchSheetTab.Comparison; Refresh(); }, onPaper: true);
-        btnTabTimetable = ThemeTokens.MakeButton(sheet, "车次时刻表", 104, 10, 92, 24, 12, font, () => { sheetTab = DispatchSheetTab.Timetable; Refresh(); }, onPaper: true);
-        fcHeader = ThemeTokens.MakeLabel(sheet, "", 202, 10, 112, 24, 11, ThemeTokens.PaperMuted, font, HorizontalAlignment.Center);
+        btnTabCompare = ThemeTokens.MakeButton(sheet, "方案对比", 16, 10, 64, 24, 12, font, () => { sheetTab = DispatchSheetTab.Comparison; Refresh(); }, onPaper: true);
+        btnTabTimetable = ThemeTokens.MakeButton(sheet, "车次时刻表", 85, 10, 76, 24, 12, font, () => { sheetTab = DispatchSheetTab.Timetable; Refresh(); }, onPaper: true);
+        btnTabPower = ThemeTokens.MakeButton(sheet, "供电", 166, 10, 48, 24, 12, font, () =>
+        {
+            sheetTab = DispatchSheetTab.Power;
+            TriggerForecast();
+        }, onPaper: true);
+        fcHeader = ThemeTokens.MakeLabel(sheet, "", 216, 10, 100, 24, 11, ThemeTokens.PaperMuted, font, HorizontalAlignment.Center);
         btnH7 = ThemeTokens.MakeButton(sheet, "7 日", 318, 10, 50, 24, 11, font, () => { forecastHorizon = 7; TriggerForecast(); }, onPaper: true);
         btnH30 = ThemeTokens.MakeButton(sheet, "30 日", 374, 10, 52, 24, 11, font, () => { forecastHorizon = 30; TriggerForecast(); }, onPaper: true);
         btnH90 = ThemeTokens.MakeButton(sheet, "至期末", 432, 10, 58, 24, 11, font, () => { forecastHorizon = 90; TriggerForecast(); }, onPaper: true);
@@ -1302,11 +1353,23 @@ public partial class Main : Control
 
         fcTimetable = new TimetableView(font) { Position = new(16, 46), Size = new(474, 154), Visible = false };
         sheet.AddChild(fcTimetable);
+        fcPower = new PowerPriorityView(font) { Position = new(16, 46), Visible = false };
+        sheet.AddChild(fcPower);
 
         var diffBanner = new Panel { Position = new(16, 204), Size = new(474, 30) };
         diffBanner.AddThemeStyleboxOverride("panel", ThemeTokens.MakeFlat(new Color("e7dcc0"), ThemeTokens.PaperRule, 4, 1));
         sheet.AddChild(diffBanner);
         fcFirstDiff = ThemeTokens.MakeLabel(diffBanner, "", 10, 0, 454, 30, 12, ThemeTokens.Vermilion, font);
+
+        fcReserveTrial = ThemeTokens.MakeButton(diffBanner, "试减预留", 350, 3, 118, 24, 11, font, () =>
+        {
+            if (!session.CanModify(CommandKind.SetSowing) ||
+                CurrentForecast(BuildDraftEnvelopes()) is not { AllDraftCommandsAccepted: true } f) return;
+            int target = draftReserve ?? scenario.Rules.FarmDemand;
+            draftReserve = f.DraftSchedule?.FirstConflict != null ? (target > 1000 ? 1000 : 0) : Sim.Plan.Reserve;
+            TriggerForecast();
+        }, onPaper: true);
+        fcReserveTrial.Visible = false;
 
         // Action row
         btnCommit = ThemeTokens.MakeButton(dispatchPanel, "确认执行草案", 20, 598, 326, 36, 15, font, CommitDraft, primary: true);
@@ -1372,7 +1435,7 @@ public partial class Main : Control
     private void SaveFromArchiveInput()
     {
         string custom = archiveSaveNameInput?.Text.Trim() ?? "";
-        QuickSaveNamed(custom);
+        if (!TrySaveNamed(custom)) return;
         if (archiveSaveNameInput != null)
         {
             archiveSaveNameInput.Text = "";
@@ -1444,7 +1507,7 @@ public partial class Main : Control
             saveAndProceedText: "先快存再返回",
             onSaveAndProceedAction: () =>
             {
-                QuickSave();
+                if (!TrySaveBeforeLeaving()) return;
                 pauseSystemModal.Close();
                 SetDrawer(DrawerMode.None);
                 OpenMainMenu(inGamePauseMode: false);
@@ -1470,8 +1533,7 @@ public partial class Main : Control
                 saveAndProceedText: "先快存再退出",
                 onSaveAndProceedAction: () =>
                 {
-                    QuickSave();
-                    GetTree().Quit();
+                    if (TrySaveBeforeLeaving()) GetTree().Quit();
                 });
         }
         else
@@ -1534,11 +1596,7 @@ public partial class Main : Control
 
     private void ConfirmForkCheckpoint(int cpDay, string label, Action? beforeFork = null)
     {
-        void DoFork()
-        {
-            beforeFork?.Invoke();
-            ForkFromCheckpoint(cpDay, label);
-        }
+        void DoFork() => CreateSavedBranch(cpDay, beforeFork);
         if (!interactiveEvents)
         {
             DoFork();
@@ -1550,21 +1608,21 @@ public partial class Main : Control
             confirmText: "确认回溯开分支",
             onConfirmAction: DoFork,
             isDanger: false,
-            warningHint: "新分支将自动落盘保存；若需保留当前分支最新进展，请确认已快速存档。");
+            warningHint: "先另存当前进度，再保存新分支。两份均校验通过后才会切换。");
     }
 
-    private void ConfirmLoadSave(string path, bool fromTitleMenu)
+    private void ConfirmLoadSave(SaveEntry entry, bool fromTitleMenu)
     {
         if (!interactiveEvents || fromTitleMenu || !HasActiveProgress())
         {
-            LoadSaveByPath(path);
+            LoadSelectedSave(entry);
             return;
         }
         confirmDialog.Open(
-            title: "读取历史存档",
+            title: $"读取「{entry.Header.Label}」 · D{entry.Header.Day}",
             body: $"当前战局（{BuildCampaignStatusLine()}）正在进行中。\n读取旧存档将替换当前内存中的战局进度，读档后时间保持暂停。",
             confirmText: "确认读取存档",
-            onConfirmAction: () => LoadSaveByPath(path),
+            onConfirmAction: () => LoadSelectedSave(entry),
             isDanger: true,
             warningHint: "如当前战局尚未保存，请先取消并点击「快速存档」。");
     }
@@ -1687,6 +1745,7 @@ public partial class Main : Control
             }
             else
             {
+                actions.Add(("商贸外事 (R)", () => OpenTrade(ctrlCode)));
                 if (DiplomacyEngine.Powers.Any(p => p.Code == ctrlCode))
                     actions.Add(("七国外交交涉 (V)", () => { SetDrawer(DrawerMode.Diplomacy); diplomacyView.TargetPower(ctrlCode); }));
                 actions.Add(("查看军务战备 (G)", () => SetDrawer(DrawerMode.Military)));
@@ -1712,6 +1771,15 @@ public partial class Main : Control
             contextBtns.Add(btn);
         }
         contextMenu.Visible = true;
+    }
+
+    private void OpenTrade(string? code = null)
+    {
+        playing = false;
+        HidePopovers();
+        worldActionPanel.CancelPreview();
+        var state = session.EnsureWorldMap(worldAtlas);
+        tradeDesk.Open(session, code ?? state.RegionControllers.GetValueOrDefault(selectedWorldRegion, "CHN"));
     }
 
     private void OpenNationalPolicy()
@@ -1761,26 +1829,70 @@ public partial class Main : Control
         selectedWorldRegion = regionId;
         inspectorOpen = true;
         Refresh();
-        regionBuildModal.Open(session.EnsureWorldMap(worldAtlas), regionId, session.AvailableWorldSupply);
+        regionBuildModal.Open(session.EnsureWorldMap(worldAtlas), regionId, session.AvailableWorldSupply, InContinuation);
     }
 
     private void OnRegionBuildStart(string regionId, RegionBuildingKind kind)
+    {
+        var state = session.EnsureWorldMap(worldAtlas);
+        var stock = session.AvailableWorldSupply;
+        var (ok, proposed, cost, message) = RegionDevelopmentEngine.TryStartBuild(
+            worldAtlas, state, session.StrategicDay, regionId, kind, stock);
+        if (!ok) { SetFeedback(message, true); return; }
+        string hint = "工程按日推进，竣工次日开始计入生产。中止仅返还一半工业品。";
+        bool risk = false;
+        if (!InContinuation && !Sim.Complete)
+        {
+            var outcome = ForecastEngine.ProjectEconomy(session, worldAtlas, proposed, cost);
+            risk = !outcome.ContractSigned || outcome.FuelGap > 0 || outcome.Planted < scenario.Rules.FarmDemand;
+            hint = $"{TradeDesk.ContractStatus(session, outcome)}    累计缺油 {outcome.FuelGap:N0}    春耕 {outcome.Planted:N0}/{scenario.Rules.FarmDemand:N0}";
+        }
+        var effect = RegionBuildModal.FormatYieldLine(worldAtlas, state, worldAtlas.Region(regionId), kind, InContinuation);
+        var quotedSession = session;
+        var quotedRevision = session.CurrentRevision;
+        confirmDialog.Open($"建设确认  ·  {RegionDevelopmentEngine.Spec(kind).Name}",
+            $"{worldAtlas.Region(regionId).Name}    工期 {cost.Days} 日，预计第 {session.StrategicDay + cost.Days} 日竣工。\n" +
+            $"工业品  {stock.Goods:N0} → {stock.Goods - cost.Goods:N0}      自由燃油  {stock.Fuel:N0} → {stock.Fuel - cost.Fuel:N0}\n{effect}",
+            "确认开工", () =>
+            {
+                if (CivilInvestmentPlanningReader.IsCivilKind(kind) &&
+                    (!ReferenceEquals(session, quotedSession) || session.CurrentRevision != quotedRevision))
+                {
+                    SetFeedback("区域民用建设报价已失效：当前状态已变化，请重新查看成本与收益后确认。", true);
+                    regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply, InContinuation);
+                    Refresh();
+                    return;
+                }
+                CommitRegionBuild(regionId, kind);
+            }, isDanger: risk, warningHint: hint);
+    }
+
+    private void CommitRegionBuild(string regionId, RegionBuildingKind kind)
     {
         var rc = session.StartRegionBuild(worldAtlas, regionId, kind);
         audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
         if (rc.Status == ReceiptStatus.Accepted)
-            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply);
+            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply, InContinuation);
         Refresh();
     }
 
     private void OnRegionBuildCancel(string buildId)
     {
+        var build = RegionDevelopmentEngine.GetActiveBuilds(session.WorldMap).FirstOrDefault(b => b.Id == buildId);
+        if (build == null) return;
+        confirmDialog.Open("中止建设", $"{worldAtlas.Region(build.RegionId).Name}  ·  {RegionDevelopmentEngine.Spec(build.Kind).Name}\n" +
+            $"已完成 {build.ProgressPct}%，还需 {build.DaysRemaining} 日。中止后本次进度清零。", "确认中止",
+            () => CommitRegionCancel(buildId), warningHint: $"最多返还 {build.GoodsSpent / 2} 件工业品，受仓容量限制。已消耗的燃油不返还。");
+    }
+
+    private void CommitRegionCancel(string buildId)
+    {
         var rc = session.CancelRegionBuild(worldAtlas, buildId);
         audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
         if (rc.Status == ReceiptStatus.Accepted)
-            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply);
+            regionBuildModal.RefreshState(session.EnsureWorldMap(worldAtlas), session.AvailableWorldSupply, InContinuation);
         Refresh();
     }
 
@@ -1869,14 +1981,21 @@ public partial class Main : Control
     private void OnKpiClicked(int idx)
     {
         HidePopovers();
-        if (InContinuation) { OpenGrandCampaign(); return; }
+        if (idx == 4)
+        {
+            watchingKpi = -1;
+            tooltip.HideCard();
+            SetDrawer(DrawerMode.Governance);
+            governanceView.OpenHouseholds();
+            return;
+        }
+        if (InContinuation) { OpenStockLedger(idx); return; }
         switch (idx)
         {
             case 0: worldMapMode = false; selected = "A"; selectedRoute = null; lens = MapLens.Grain; inspectorOpen = true; mapCanvas.FocusSite("A"); break;
             case 1: worldMapMode = false; selected = "S"; selectedRoute = null; lens = MapLens.Fuel; inspectorOpen = true; mapCanvas.FocusSite("S"); break;
             case 2:
-            case 3: selected = "F"; selectedRoute = null; inspectorOpen = true; SetDrawer(DrawerMode.Dispatch); return;
-            default: SetDrawer(DrawerMode.Cabinet); return;
+            case 3: sheetTab = DispatchSheetTab.Power; selected = "F"; selectedRoute = null; inspectorOpen = true; SetDrawer(DrawerMode.Dispatch); return;
         }
         Refresh();
     }
@@ -1892,7 +2011,7 @@ public partial class Main : Control
         if (ScenarioEvents.GetPendingDecision(session) is { } ev)
         {
             playing = false;
-            eventModal.Open(ev);
+            OpenTelegram(ev);
             Refresh();
             return;
         }
@@ -1921,12 +2040,65 @@ public partial class Main : Control
 
     private void OnGrandProjectStart(string projectId)
     {
-        if (session.GrandCampaign is not { Active: true })
-            session.EnterGrandCampaignMode(eastAsiaMap);
-        var rc = session.StartNationalProject(projectId);
-        audioManager?.Play(rc.Status == ReceiptStatus.Rejected ? SfxKind.Error : SfxKind.Stamp);
-        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
-        grandView.ShowNotice(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        if (!NationalProjectCatalog.IsCivilianInvestment(projectId))
+        {
+            if (session.GrandCampaign is not { Active: true })
+                session.EnterGrandCampaignMode(eastAsiaMap);
+            var rc = session.StartNationalProject(projectId);
+            ShowGrandProjectFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+            return;
+        }
+
+        if (session.GrandCampaign is not { Active: true } gc)
+        {
+            ShowGrandProjectFeedback("请先进入 1936–1949 大战略阶段后再立项国家工程。", true);
+            return;
+        }
+
+        var preview = GrandCampaignEngine.PreviewNationalProject(gc, projectId,
+            allowAfter1949: session.StrategyDirective.Mode == VictoryMode.Sandbox);
+        if (!preview.CanStart)
+        {
+            ShowGrandProjectFeedback(preview.RejectionReason!, true);
+            return;
+        }
+
+        playing = false;
+        var quotedSession = session;
+        var quotedRevision = session.CurrentRevision;
+        var def = preview.Definition!;
+        var after = preview.After!;
+        string completion = $"{preview.ExpectedCompletionDate:yyyy-MM-dd}";
+        confirmDialog.Open(
+            title: $"立项确认 · {def.Name}",
+            body: $"工业品：{preview.Before.Goods:N0} → {after.Goods:N0}（拨付 {def.GoodsCost:N0}）\n"
+                + $"财政：{preview.Before.Treasury:N0} → {after.Treasury:N0}（拨付 {def.TreasuryCost:N0}）\n"
+                + $"控制件：{preview.Before.ControlUnits:N0} → {after.ControlUnits:N0}（拨付 {def.ControlCost:N0}）\n"
+                + $"预计竣工：{completion}（需推进 {def.DurationDays} 日）",
+            confirmText: "确认拨付并开工",
+            onConfirmAction: () =>
+            {
+                if (!ReferenceEquals(session, quotedSession) || session.CurrentRevision != quotedRevision)
+                {
+                    ShowGrandProjectFeedback("国家工程报价已失效：当前进度或余额已变化，请重新核对再确认。", true);
+                    return;
+                }
+
+                var rc = session.Submit(CommandEnvelope.StartProject(session.NextRequestId(), projectId), quotedRevision);
+                bool rejected = rc.Status == ReceiptStatus.Rejected;
+                ShowGrandProjectFeedback(rejected ? rc.Message : $"{rc.Message} 预计 {completion} 竣工。", rejected);
+            },
+            isDanger: false,
+            warningHint: preview.CompletionRequiresSandbox
+                ? "预计日期超过 1949 年末；需转入沙盒继续推进才能竣工。"
+                : "确认即一次性扣除以上资源；取消不会拨款或开工。");
+    }
+
+    private void ShowGrandProjectFeedback(string message, bool isError)
+    {
+        audioManager?.Play(isError ? SfxKind.Error : SfxKind.Stamp);
+        SetFeedback(message, isError);
+        grandView.ShowNotice(message, isError);
         Refresh();
     }
 
@@ -2020,11 +2192,116 @@ public partial class Main : Control
         ApplyStrat();
     }
 
+    private void OpenStockLedger(int index)
+    {
+        if (!InContinuation || session.GrandCampaign is not { } state) return;
+        playing = false;
+        watchingKpi = -1;
+        playBtn.Text = "   运行";
+        playGlyph.Kind = IconKind.Play;
+        HidePopovers();
+        tooltip.HideCard();
+        var reading = GrandStockReading.Read(state)[index];
+        civilInvestmentPlanning.Open(CivilInvestmentPlanningReader.Read(session, worldAtlas),
+            reading.Settlement == null ? null : reading.Resource, fromHud: true);
+    }
+
+    private void OpenCivilInvestmentPlanning()
+    {
+        civilEconomyOverview.Close();
+        civilInvestmentPlanning.Open(CivilInvestmentPlanningReader.Read(session, worldAtlas));
+    }
+
+    private void OpenCivilInvestmentOpportunity()
+    {
+        if (!session.InContinuation || session.GrandCampaign == null) return;
+        playing = false;
+        playBtn.Text = "   运行";
+        playGlyph.Kind = IconKind.Play;
+        // Keep the selected real ledger day, filter, region and origin behind the comparison.
+        civilInvestmentPlanning.Visible = false;
+        var baseSession = session;
+        var rev = session.CurrentRevision;
+        civilInvestmentOpportunity.Open(session, eastAsiaMap, worldAtlas,
+            () => ReferenceEquals(session, baseSession) && session.CurrentRevision == rev);
+    }
+
+    private void OpenComparedProjectQuote(string projectId)
+    {
+        if (!NationalProjectCatalog.IsCivilianInvestment(projectId) || !session.InContinuation ||
+            !civilInvestmentOpportunity.Visible || civilInvestmentOpportunity.LatestResult is not { Available: true } result ||
+            result.BaseRevision != session.CurrentRevision ||
+            (projectId != result.ProjectId && projectId != result.BaselineProjectId)) return;
+        governanceView.PreserveDraftForQuote(session);
+        SetDrawer(DrawerMode.Grand);
+        grandView.ShowProjects();
+        OnGrandProjectStart(projectId);
+    }
+
+    private void ReturnFromCivilOpportunity()
+    {
+        bool current = civilInvestmentOpportunity.SourceIsCurrent;
+        civilInvestmentOpportunity.Close();
+        if (current && civilInvestmentPlanning.Resume()) return;
+        civilInvestmentPlanning.Open(CivilInvestmentPlanningReader.Read(session, worldAtlas),
+            fromHud: civilInvestmentPlanning.FromHud);
+    }
+
+    private void ReturnFromCivilPlanning()
+    {
+        civilInvestmentPlanning.Close();
+        if (!civilInvestmentPlanning.FromHud) OpenCivilEconomyOverview();
+    }
+
+    private void OpenCivilEconomyOverview()
+    {
+        playing = false;
+        playBtn.Text = "   运行";
+        playGlyph.Kind = IconKind.Play;
+        HidePopovers();
+        tooltip.HideCard();
+        civilEconomyOverview.Open(CivilEconomyOverviewReader.Read(session, worldAtlas));
+    }
+
+    private void OpenCivilFacilityPreview()
+    {
+        // Preserve the user's uncommitted governance draft: do not re-bind the underlying
+        // governance view merely to open the independent sand table.
+        playing = false;
+        playBtn.Text = "   运行";
+        playGlyph.Kind = IconKind.Play;
+        HidePopovers();
+        tooltip.HideCard();
+        civilFacilityPreview.Open();
+    }
+
+    private void ShowBankReceipt(RequestId order)
+    {
+        var source = session;
+        var revision = source.CurrentRevision;
+        var orders = source.BankOrderHistory();
+        void Show(int index)
+        {
+            if (session != source || source.CurrentRevision != revision || index < 0 || index >= orders.Length) return;
+            var id = orders[index];
+            if (source.LookupBankReceipt(id) is not { } r) return;
+            confirmDialog.OpenRecord($"窗口补回执 · 第 {r.Day} 日",
+                $"单行清算试算   /   原单 #{id.Branch} · {id.Issuer} · {id.Sequence}\n"
+                + $"请求 {r.Requested}，实际付出 {r.Paid}，收款人到账 {r.RecipientCredit}。\n"
+                + $"付款行存款 {r.DepositBefore} → {r.DepositAfter}，其中待付 {r.Pending}。\n"
+                + $"借款未偿 {r.Debt}，期末资本 {r.Capital}。",
+                "按原单核对。各次为独立试算，不能累加。翻查不扣款、不追付，也不执行草案。", index, orders.Length, Show);
+        }
+        Show(Array.IndexOf(orders, order));
+    }
+
     private void OnGovernanceDirectiveCommitted(GovernanceDirective directive)
     {
+        var prior = session.GovernanceDirective;
         var env = CommandEnvelope.GovernanceOrder(session.NextRequestId("governance"), directive);
         var rc = session.Submit(env, session.CurrentRevision);
-        SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
+        SetFeedback(GovernanceDraft.Feedback(prior, session.GovernanceDirective, rc, session.InContinuation),
+            rc.Status == ReceiptStatus.Rejected);
         Refresh();
     }
 
@@ -2076,13 +2353,68 @@ public partial class Main : Control
         if (ScenarioEvents.GetPendingDecision(session) is not { } ev) return false;
         playing = false;
         audioManager?.Play(SfxKind.Telegraph);
-        eventModal.Open(ev);
+        OpenTelegram(ev);
         Refresh();
         return true;
     }
 
+    private (CampaignSession Source, Revision Revision, ScenarioEvent Event)? reactiveReview;
+
+    private void OpenTelegram(ScenarioEvent ev, int preselectIndex = -1, bool instantReveal = false)
+    {
+        reactiveReview = null;
+        if (ev.Id.StartsWith(SupplyCouncil.Prefix, StringComparison.Ordinal))
+        {
+            if (ScenarioEvents.GetPendingDecision(session) is not { } current || current.Id != ev.Id)
+            {
+                SetFeedback("该保供会议题已失效。", true);
+                return;
+            }
+            ev = current;
+            playing = false;
+            reactiveReview = (session, session.CurrentRevision, ev);
+        }
+        else if (ev.Id == "evt_sowing")
+        {
+            if (ScenarioEvents.GetPendingDecision(session)?.Id != ev.Id)
+            {
+                SetFeedback("该春耕来电已失效，请核对当前待办。", true);
+                return;
+            }
+            playing = false;
+            ev = ScenarioEvents.PreviewSowing(session);
+            reactiveReview = (session, session.CurrentRevision, ev);
+        }
+        else if (ev.Id == "evt_shortage_alert")
+        {
+            if (session.IsEventIdResolved(ev.Id) || ev.TargetDay != Sim.Day || Sim.FirstFuelGap != Sim.Day || Sim.Complete)
+            {
+                SetFeedback("该交通急报已过期。", true);
+                return;
+            }
+            playing = false;
+            ev = ScenarioEvents.PreviewShortage(session, ev);
+            reactiveReview = (session, session.CurrentRevision, ev);
+        }
+        eventModal.Open(ev, preselectIndex, instantReveal);
+    }
+
     private void OnEventOptionConfirmed(ScenarioEvent ev, EventOption opt)
     {
+        bool meeting = ev.Id.StartsWith(SupplyCouncil.Prefix, StringComparison.Ordinal);
+        if (meeting || ev.Id is "evt_shortage_alert" or "evt_sowing")
+        {
+            if (reactiveReview is not { } review || !ReferenceEquals(review.Source, session) ||
+                review.Revision != session.CurrentRevision || !ReferenceEquals(review.Event, ev) ||
+                session.IsEventIdResolved(ev.Id) || !ev.Options.Contains(opt) || !opt.Enabled ||
+                ev.Id == "evt_sowing" && ScenarioEvents.GetPendingDecision(session)?.Id != ev.Id)
+            {
+                SetFeedback("该议题已失效，请核对当前日账。", true);
+                Refresh();
+                return;
+            }
+            reactiveReview = null;
+        }
         if (opt.Command != null)
         {
             var env = opt.Command with { RequestId = session.NextRequestId("event") };
@@ -2112,6 +2444,12 @@ public partial class Main : Control
         else
         {
             session.MarkEventIdResolved(ev.Id);
+            if (meeting && opt.Id == "check_grid")
+            {
+                sheetTab = DispatchSheetTab.Power;
+                SetDrawer(DrawerMode.Dispatch);
+                return;
+            }
         }
 
         SyncDraftFromSession();
@@ -2166,6 +2504,7 @@ public partial class Main : Control
 
     private void OnInspectorPrimaryAction()
     {
+        if (InContinuation) { OpenStockLedger(1); return; }
         if (selectedRoute != null)
             sheetTab = DispatchSheetTab.Timetable;
         SetDrawer(DrawerMode.Dispatch);
@@ -2173,6 +2512,7 @@ public partial class Main : Control
 
     private void OnInspectorSecondaryAction()
     {
+        if (InContinuation) { SetDrawer(DrawerMode.Archive); return; }
         if (selectedRoute is string rid)
         {
             var edge = scenario.Routes.Single(e => e.Id == rid);
@@ -2233,8 +2573,15 @@ public partial class Main : Control
 
     private void SetDrawer(DrawerMode mode)
     {
-        if (mode == DrawerMode.Grand) playing = false;
-        if (drawer == DrawerMode.Dispatch && mode != DrawerMode.Dispatch) forecastCts?.Cancel();
+        if (mode != DrawerMode.Governance)
+        {
+            civilFacilityPreview?.Close();
+            civilEconomyOverview?.Close();
+            civilInvestmentPlanning?.Close();
+            civilInvestmentOpportunity?.Close();
+        }
+        if (mode is DrawerMode.Grand or DrawerMode.Governance or DrawerMode.Dispatch) playing = false;
+        if (drawer == DrawerMode.Dispatch && mode != DrawerMode.Dispatch) ClearForecast();
         if (mode != DrawerMode.None) worldActionPanel.CancelPreview();
         if (drawer != mode)
             audioManager?.Play(mode == DrawerMode.None ? SfxKind.Click : SfxKind.Paper);
@@ -2345,18 +2692,45 @@ public partial class Main : Control
         return list.ToArray();
     }
 
-    private void TriggerForecast()
+    private void ClearForecast()
     {
         forecastCts?.Cancel();
         forecastCts?.Dispose();
-        forecastCts = new CancellationTokenSource();
-        var token = forecastCts.Token;
-        long myToken = ++forecastToken;
-        var req = new ForecastRequest(myToken, forecastHorizon, BuildDraftEnvelopes(), "界面草案");
+        forecastCts = null;
+        forecastSource = null;
+        forecastRequest = null;
+        activeForecast = null;
+        forecastPending = false;
+        fcBars.SetComparison(null);
+        fcTimetable.SetComparison(null);
+        fcPower.Display(null);
+    }
 
+    private ForecastRequest PrepareForecast(string label)
+    {
+        ClearForecast();
+        forecastSource = session;
+        return forecastRequest = new(++forecastToken, forecastHorizon, BuildDraftEnvelopes(), label, sheetTab == DispatchSheetTab.Power);
+    }
+
+    private ForecastComparison? CurrentForecast(CommandEnvelope[] commands)
+    {
+        if (forecastPending || drawer != DrawerMode.Dispatch || !ReferenceEquals(forecastSource, session)
+            || forecastRequest is not { } req || activeForecast is not { } result
+            || req.DraftToken != result.DraftToken || req.HorizonDays != forecastHorizon
+            || commands.Length != result.DraftReceipts.Length || !result.MatchesCurrent(session)
+            || !commands.Select(c => c.PayloadHash()).SequenceEqual(req.DraftCommands.Select(c => c.PayloadHash())))
+            return null;
+        return result;
+    }
+
+    private void TriggerForecast()
+    {
+        var req = PrepareForecast("界面草案");
+        forecastCts = new CancellationTokenSource();
         forecastPending = true;
         Refresh();
-        _ = RunForecastAsync(req, myToken, token);
+        _ = RunForecastAsync(req, req.DraftToken, forecastCts.Token);
     }
 
     private async Task RunForecastAsync(ForecastRequest req, long myToken, CancellationToken ct)
@@ -2366,7 +2740,13 @@ public partial class Main : Control
             var result = await ForecastEngine.CompareAsync(session, req, ct);
             Callable.From(() =>
             {
-                if (ct.IsCancellationRequested || !IsInstanceValid(this) || !IsInsideTree() || myToken != forecastToken || !result.MatchesCurrent(session)) return;
+                if (ct.IsCancellationRequested || !IsInstanceValid(this) || !IsInsideTree() || myToken != forecastToken) return;
+                if (drawer != DrawerMode.Dispatch || !ReferenceEquals(forecastSource, session) || !result.MatchesCurrent(session))
+                {
+                    ClearForecast();
+                    Refresh();
+                    return;
+                }
                 activeForecast = result;
                 forecastPending = false;
                 Refresh();
@@ -2388,7 +2768,7 @@ public partial class Main : Control
     private void CommitDraft()
     {
         var cmds = BuildDraftEnvelopes();
-        if (cmds.Length == 0) return;
+        if (cmds.Length == 0 || Sim.Complete || CurrentForecast(cmds) is not { AllDraftCommandsAccepted: true }) return;
         int ok = 0;
         string lastMsg = "";
         foreach (var raw in cmds)
@@ -2419,27 +2799,45 @@ public partial class Main : Control
 
     private void SubmitManualFuelOrder()
     {
-        string code = $"MAN-{++manualOrderSeq}";
-        var env = CommandEnvelope.Freight(session.NextRequestId("player"), code, "S", "A", Cargo.Fuel, 500, priority: 2);
-        var rc = session.Submit(env, session.CurrentRevision);
-        if (rc.Status == ReceiptStatus.Accepted)
+        if (confirmDialog.Visible || !session.CanModify(CommandKind.ScheduleFreight)) return;
+        playing = false;
+        var q = new ManualFuelPreview(session);
+        var f = q.Forecast;
+        if (!f.AllDraftCommandsAccepted)
         {
-            manualOrders.Add(code);
-            SetFeedback(rc.Message, false);
-            TriggerForecast();
+            SetFeedback($"未登记 · 上海港自由燃油 {q.Free:N0} 份，需 500 份。{f.DraftReceipts[0].Message}", true);
+            Refresh();
+            return;
         }
-        else
-        {
-            manualOrderSeq--;
-            SetFeedback(rc.Message, true);
-        }
-        Refresh();
+        string Gap(int total, int? day) => day is int d ? $"{total:N0} (首缺 D{d})" : "无";
+        string travel = q.FirstDeparture is int dep ? $"D{dep} 起发 {q.Sent:N0} 份" : "未能发车";
+        travel += q.FirstUsable is int ready ? $" · 农区入库 {q.Received:N0}，首批 D{ready} 晨可用" : " · 期内农区未见入库";
+        int sow = scenario.Rules.SowDay;
+        string risk = q.Sent < ManualFuelPreview.Quantity && Sim.Day < sow
+            ? $"D{sow} 播种前预计有 {ManualFuelPreview.Quantity - q.Sent} 份未发，到期释放预留。"
+            : q.Late > 0 ? $"本单 {q.Late:N0} 份赶不上 D{sow} 晨播种。"
+            : q.Received < ManualFuelPreview.Quantity ? "期末尚未全数入库。" : "发车前可撤回未发部分。";
+        string basis = BuildDraftEnvelopes().Length == 0 ? "按当前正式计划" : "仅按正式计划，未计左侧未签草案";
+        confirmDialog.Open($"增发核对  ·  {q.Code}  上海港 → 农区",
+            $"锁定 500 份燃油  ·  港口自由量 {q.Free:N0} → {q.Free - 500:N0}，实存暂不变\n" +
+            $"{travel}\n交通缺油  {Gap(q.OriginalGap, q.OriginalFirstGap)} → {Gap(q.ProposedGap, q.ProposedFirstGap)}\n" +
+            $"播种用油 {f.Baseline.Planted:N0} → {f.Draft.Planted:N0}    期末港油 {f.Baseline.PortFuel:N0} → {f.Draft.PortFuel:N0}",
+            "确认增发 500 份", () =>
+            {
+                var rc = q.Confirm(session);
+                if (rc?.Status == ReceiptStatus.Accepted)
+                {
+                    SetFeedback($"已登记 {q.Code} · 上海港 → 农区 · 预留燃油 500 份，尚未发车", false);
+                    TriggerForecast();
+                }
+                else SetFeedback(rc?.Message ?? "计划或日期已变化，未登记。请重新核对增发。", true);
+                Refresh();
+            }, isDanger: q.Risk, warningHint: $"{risk}\n{basis}，预计 D{Sim.Day + 1} 至 D{f.Draft.EndDay}，左侧为不增发。");
     }
 
     private void WithdrawLastManualOrder()
     {
-        string? target = manualOrders.LastOrDefault(code => Sim.PendingFreight.Any(f => f.Order == code))
-            ?? Sim.PendingFreight.LastOrDefault()?.Order;
+        string? target = session.PendingManualFreight.LastOrDefault()?.Order;
         if (target == null)
         {
             SetFeedback("没有可撤回的待发运单。", true);
@@ -2450,84 +2848,45 @@ public partial class Main : Control
         SetFeedback(rc.Message, rc.Status == ReceiptStatus.Rejected);
         if (rc.Status == ReceiptStatus.Accepted)
         {
-            manualOrders.Remove(target);
             TriggerForecast();
         }
         Refresh();
     }
 
-    private void QuickSave()
+    private void QuickSave() => QuickSaveNamed("");
+
+    private void ForkFromCurrent() => CreateSavedBranch(null);
+
+    private void CreateSavedBranch(int? checkpointDay, Action? onSaved = null)
     {
+        CampaignSession child;
         try
         {
-            string stamp = DateTime.Now.ToString("HHmmss");
-            string file = Path.Combine(saveDir, $"b{session.BranchId}_d{Sim.Day:00}_{stamp}{SaveStore.Extension}");
-            var header = SaveStore.Save(file, session, $"{session.BranchLabel} · D{Sim.Day}", new UiBookmark(selected, speed));
-            SetFeedback($"已安全保存：{header.Label}（校验通过）", false);
-            RefreshSaveList();
+            child = BranchArchive.Create(saveDir, session, nextBranchId, new UiBookmark(selected, speed), checkpointDay);
         }
         catch (Exception ex)
         {
-            SetFeedback($"保存失败：{ex.Message}", true);
+            SetFeedback($"分支保存失败，仍在原局：{ex.Message}", true);
+            Refresh();
+            return;
         }
-        Refresh();
-    }
 
-    private void ForkFromCurrent()
-    {
-        long id = nextBranchId++;
-        session = session.ForkBranch(id, $"分支 #{id}（D{Sim.Day}）");
-        playing = false;
-        SyncDraftFromSession();
-        SaveStore.Save(Path.Combine(saveDir, $"b{id}_fork_d{Sim.Day:00}{SaveStore.Extension}"), session, session.BranchLabel, new UiBookmark(selected, speed));
-        SetFeedback($"已创建世界线分支 #{id}", false);
-        RefreshSaveList();
-        Refresh();
-    }
-
-    private void ForkFromCheckpoint(int cpDay, string label)
-    {
-        long id = nextBranchId++;
-        session = session.ForkBranch(id, $"分支 #{id}（自{label}）", fromCheckpointDay: cpDay);
+        session = child;
+        nextBranchId = child.BranchId == long.MaxValue ? long.MaxValue : child.BranchId + 1;
         playing = false;
         elapsed = 0;
         SyncDraftFromSession();
-        SaveStore.Save(Path.Combine(saveDir, $"b{id}_cp_d{cpDay:00}{SaveStore.Extension}"), session, session.BranchLabel, new UiBookmark(selected, speed));
-        SetFeedback($"已回溯第 {cpDay} 日并开启分支 #{id}", false);
+        onSaved?.Invoke();
+        SetFeedback($"已另存原局 #{child.ParentBranchId}，进入分支 #{child.BranchId} · D{child.StrategicDay}", false);
         RefreshSaveList();
         Refresh();
     }
 
     private void ForkFromPreviousCheckpoint()
     {
-        var prev = session.Checkpoints.LastOrDefault(c => c.Day < Sim.Day) ?? session.Checkpoints.FirstOrDefault();
+        var prev = session.Checkpoints.LastOrDefault(c => c.Day < session.StrategicDay) ?? session.Checkpoints.FirstOrDefault();
         if (prev == null) { SetFeedback("暂无可回溯节点。", true); Refresh(); return; }
         ConfirmForkCheckpoint(prev.Day, prev.Label);
-    }
-
-    private void LoadListedSave(int idx)
-    {
-        if (idx < 0 || idx >= listedSaves.Length) return;
-        try
-        {
-            var loaded = SaveStore.Load(listedSaves[idx].Path, compiledContent);
-            session = loaded.Session;
-            session.EnsureWorldMap(worldAtlas);
-            if (mainMenuView.Visible) ResetWorld();
-            nextBranchId = Math.Max(nextBranchId, session.BranchId + 1);
-            selected = loaded.Ui.SelectedSite;
-            speed = loaded.Ui.Speed;
-            playing = false;
-            elapsed = 0;
-            SyncDraftFromSession();
-            SetFeedback(loaded.Warning ?? $"已读档：{loaded.Header.Label}（已暂停）", false);
-            if (drawer == DrawerMode.Dispatch) TriggerForecast();
-        }
-        catch (Exception ex)
-        {
-            SetFeedback($"读档失败：{ex.Message}", true);
-        }
-        Refresh();
     }
 
     private void RefreshSaveList()
@@ -2571,13 +2930,13 @@ public partial class Main : Control
         Refresh();
     }
 
-    private void LoadSaveByPath(string path)
+    private void LoadSelectedSave(SaveEntry entry)
     {
         try
         {
-            var loaded = SaveStore.Load(path, compiledContent);
+            var loaded = SaveStore.LoadSelected(entry, compiledContent);
+            loaded.Session.EnsureWorldMap(worldAtlas);
             session = loaded.Session;
-            session.EnsureWorldMap(worldAtlas);
             if (mainMenuView.Visible) ResetWorld();
             nextBranchId = Math.Max(nextBranchId, session.BranchId + 1);
             selected = loaded.Ui.SelectedSite;
@@ -2586,7 +2945,7 @@ public partial class Main : Control
             elapsed = 0;
             mainMenuView.Visible = false;
             SyncDraftFromSession();
-            SetFeedback(loaded.Warning ?? $"已读档：{loaded.Header.Label}（第 {session.World.Day} 日，已暂停）", false);
+            SetFeedback(loaded.Warning ?? $"已读档：{loaded.Header.Label}（第 {session.StrategicDay} 日，已暂停）", false);
             if (drawer == DrawerMode.Dispatch) TriggerForecast();
         }
         catch (Exception ex)
@@ -2610,22 +2969,33 @@ public partial class Main : Control
         Refresh();
     }
 
-    private void QuickSaveNamed(string label)
+    private void QuickSaveNamed(string label) => TrySaveNamed(label);
+
+    private bool TrySaveBeforeLeaving()
+    {
+        if (TrySaveNamed("")) return true;
+        confirmDialog.Open("未能保存，已留在当前战局", lastFeedback, "返回战局", () => { },
+            isDanger: false, warningHint: "请检查磁盘空间和存档目录权限，再重新保存。");
+        return false;
+    }
+
+    private bool TrySaveNamed(string label)
     {
         try
         {
-            string stamp = DateTime.Now.ToString("HHmmss");
-            string file = Path.Combine(saveDir, $"b{session.BranchId}_d{Sim.Day:00}_{stamp}{SaveStore.Extension}");
-            string finalLabel = string.IsNullOrWhiteSpace(label) ? $"{session.BranchLabel} · D{Sim.Day}" : label.Trim();
-            var header = SaveStore.Save(file, session, finalLabel, new UiBookmark(selected, speed));
+            string finalLabel = string.IsNullOrWhiteSpace(label) ? $"{session.BranchLabel} · D{session.StrategicDay}" : label.Trim();
+            var header = BranchArchive.SaveCopy(saveDir, session, finalLabel, new UiBookmark(selected, speed));
             RefreshSaveList();
             SetFeedback($"已安全保存：{header.Label}（SHA-256 校验通过）", false);
         }
         catch (Exception ex)
         {
             SetFeedback($"保存失败：{ex.Message}", true);
+            Refresh();
+            return false;
         }
         Refresh();
+        return true;
     }
 
     private void StartNewGameFromMenu(int chosenPlan, bool sandboxMode, bool startTutorial)
@@ -2650,6 +3020,7 @@ public partial class Main : Control
         inspectorOpen = true;
         lens = MapLens.Overview;
         worldMapLens = WorldMapLens.Political;
+        ClearForecast();
         drawer = DrawerMode.None;
         worldMapCanvas.ResetCamera();
         worldActionPanel.CancelPreview();
@@ -2688,7 +3059,6 @@ public partial class Main : Control
         playing = false;
         elapsed = 0;
         lastDeltaDay = -1;
-        manualOrders.Clear();
         SyncDraftFromSession();
         activeForecast = null;
         if (drawer == DrawerMode.Dispatch) TriggerForecast();
@@ -2831,7 +3201,7 @@ public partial class Main : Control
 
     public override void _Process(double delta)
     {
-        if (deploymentView.Visible || regionBuildModal.Visible || policyModal.Visible || confirmDialog.Visible || pauseSystemModal.Visible) return;
+        if (deploymentView.Visible || tradeDesk.Visible || regionBuildModal.Visible || policyModal.Visible || confirmDialog.Visible || pauseSystemModal.Visible || civilFacilityPreview.Visible || civilEconomyOverview.Visible || civilInvestmentPlanning.Visible || civilInvestmentOpportunity.Visible) return;
         if (worldReports.Count > 0) ShowNextWorldReport();
         zoomLabel.Text = $"{Math.Round((worldMapMode ? worldMapCanvas.ZoomLevel : mapCanvas.ZoomLevel) * 100)}%";
 
@@ -2953,6 +3323,34 @@ public partial class Main : Control
             return;
         }
 
+        if (civilInvestmentOpportunity.Visible)
+        {
+            if (key.Keycode == Key.Escape) ReturnFromCivilOpportunity();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        if (civilInvestmentPlanning.Visible)
+        {
+            if (key.Keycode == Key.Escape) ReturnFromCivilPlanning();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        if (civilEconomyOverview.Visible)
+        {
+            if (key.Keycode == Key.Escape) civilEconomyOverview.Close();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        if (civilFacilityPreview.Visible)
+        {
+            if (key.Keycode == Key.Escape) civilFacilityPreview.Close();
+            GetViewport().SetInputAsHandled();
+            return; // do not allow campaign shortcuts or time advance through the sandbox
+        }
+
         if (deploymentView.Visible)
         {
             if (key.Keycode == Key.Escape)
@@ -2973,6 +3371,7 @@ public partial class Main : Control
             if (grandEpilogueModal.Visible) { grandEpilogueModal.Visible = false; GetViewport().SetInputAsHandled(); return; }
             if (tutorialOverlay.Visible) { if (!tutorialOverlay.CloseDeployment()) tutorialOverlay.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (pauseSystemModal.Visible) { pauseSystemModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
+            if (tradeDesk.Visible) { tradeDesk.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (policyModal.Visible) { policyModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (regionBuildModal.Visible) { regionBuildModal.Close(); Refresh(); GetViewport().SetInputAsHandled(); return; }
             if (mainMenuView.Visible)
@@ -2995,7 +3394,7 @@ public partial class Main : Control
             return;
         }
 
-        if (pauseSystemModal.Visible || policyModal.Visible || regionBuildModal.Visible || mainMenuView.Visible || tutorialOverlay.Visible || eventModal.Visible || worldWarReportModal.Visible || epilogueView.Visible || prologueView.Visible || grandEpilogueModal.Visible) return;
+        if (pauseSystemModal.Visible || tradeDesk.Visible || policyModal.Visible || regionBuildModal.Visible || mainMenuView.Visible || tutorialOverlay.Visible || eventModal.Visible || worldWarReportModal.Visible || epilogueView.Visible || prologueView.Visible || grandEpilogueModal.Visible) return;
 
         // Ctrl/Cmd+F toggles search even while editing
         if (key.Keycode == Key.F && (key.CtrlPressed || key.MetaPressed))
@@ -3026,6 +3425,7 @@ public partial class Main : Control
             case Key.H: SetDrawer(drawer == DrawerMode.Vision ? DrawerMode.None : DrawerMode.Vision); break;
             case Key.T: SetDrawer(drawer == DrawerMode.Theater ? DrawerMode.None : DrawerMode.Theater); break;
             case Key.Y: OpenGrandCampaign(); break;
+            case Key.R: OpenTrade(); break;
             case Key.P: OpenNationalPolicy(); break;
             case Key.Tab: ToggleWorldMap(); break;
             case Key.F1: TogglePlaytestGuide(); break;
@@ -3036,14 +3436,19 @@ public partial class Main : Control
 
     private TooltipContent BuildKpiTooltip(int idx)
     {
+        if (idx == 4 && session.GrandCampaign is { Active: true } grand && InContinuation)
+            return SatisfactionTooltip.Grand(grand);
         if (InContinuation && session.GrandCampaign is { } gc)
-            return new(GrandKpis[idx], "续局全国账本，点击进入大战略",
-                [new("今日军事用油", $"{gc.LastFlow.MilitaryFuelUpkeep:N0}"), new("今日海运到油", $"{gc.LastFlow.MaritimeFuelImport:N0}")]);
+            return GrandStockTooltip.Read(gc, idx, GrandKpis[idx]);
         var d = Sim.Latest;
         var r = scenario.Rules;
         var port = Sim.Stocks.Single(s => s.Id == "S");
         var devB = RegionDevelopmentEngine.EvaluateNationalBonus(worldAtlas, session.WorldMap);
-        var trFlow = WorldMapEngine.EvaluateDailyTradeFlow(worldAtlas, session.WorldMap);
+        int tradeCost = -(d?.NetChange(Cargo.Goods, reference: "TRD") ?? 0);
+        int received = d?.NetChange(Cargo.Fuel, reference: "TRD") ?? 0;
+        int developed = d?.NetChange(Cargo.Fuel, reference: "DEV") ?? 0;
+        int policyOil = d?.NetChange(Cargo.Fuel, reference: "POL") ?? 0;
+        var policy = NationalPolicyEngine.EvaluateModifiers(session.WorldMap);
         return idx switch
         {
             0 => new("仓内粮食", "全国三地储粮合计（不含在途）",
@@ -3051,7 +3456,7 @@ public partial class Main : Control
                 new("上海港 S", $"{Sim.Stocks.Single(s => s.Id == "S").Grain:N0} 份"),
                 new("江淮工厂 F", $"{Sim.Stocks.Single(s => s.Id == "F").Grain:N0} 份"),
                 new("内陆农区 A", $"{Sim.Stocks.Single(s => s.Id == "A").Grain:N0} 份"),
-                new("农垦开发 / 粮贸", $"+{devB.DailyGrain + trFlow.GrainIn} 份/日", ThemeTokens.Mint),
+                new("今日农垦与商路", $"+{(d?.NetChange(Cargo.Grain, reference: "DEV") ?? 0) + (d?.NetChange(Cargo.Grain, reference: "TRD") ?? 0)} 份", ThemeTokens.Mint),
                 new("日口粮消耗", $"-{scenario.Nodes.Sum(n => n.Ration)} 份/日", ThemeTokens.Amber)
             ], "农业产地每日产粮 140 份，建设现代农垦粮仓或签署粮贸协定可额外增产。", IconKind.Grain),
 
@@ -3060,13 +3465,14 @@ public partial class Main : Control
                 new("燃油实存", $"{port.Fuel:N0} 份", ThemeTokens.Gold),
                 new("其中硬预留", $"{port.Held:N0} 份", ThemeTokens.Amber),
                 new("可调拨自由油", $"{port.Fuel - port.Held:N0} 份", ThemeTokens.Mint),
-                new("日炼化 + 开发 + 商路", $"+{(d?.FuelOutput ?? r.Refining) + devB.DailyFuel + trFlow.FuelIn} 份/日（开发+{devB.DailyFuel} / 商路+{trFlow.FuelIn}）", ThemeTokens.Mint),
-                new("日基础交通", $"-{d?.FuelDemand ?? (r.Refining + 100)} 份/日", ThemeTokens.Alert)
-            ], "硬预留油不可用于日常交通；本土能源勘探与海外石油易货均可实时增油。", IconKind.Fuel),
+                new("今日炼化 / 开发 / 商路", $"+{d?.FuelOutput ?? 0} / +{developed} / +{received}", ThemeTokens.Mint),
+                new("交通需求 / 政策增产", $"{d?.FuelDemand ?? 0} / +{policyOil}"),
+                new("今日港存净变化", $"{d?.NetChange(Cargo.Fuel, "S") ?? 0:+0;-0;0} 份")
+            ], "净变化包括今天实际到货、发车、消耗与战役补给。即时建设费用单独扣减。", IconKind.Fuel),
 
             2 => new("电力余量", "全国共享电网富余容量",
             [
-                new("总供电", $"{r.Power + devB.PowerMwBonus} MW（开发+{devB.PowerMwBonus} MW）", ThemeTokens.Gold),
+                new("总供电", $"{(session.ActivePolicy.Power ?? r.Power) + devB.PowerMwBonus + policy.PowerMwBonus} MW（开发+{devB.PowerMwBonus} MW）", ThemeTokens.Gold),
                 new("民生保障", $"-{r.CivilPower} MW"),
                 new("炼化 / 制造", $"-{r.Refining} / -{r.Manufacturing} MW"),
                 new("电气化铁路", d?.Electric == true ? $"-{r.RailPower} MW" : "未启用", d?.Electric == true ? ThemeTokens.Mint : ThemeTokens.Dim)
@@ -3074,17 +3480,12 @@ public partial class Main : Control
 
             3 => new("工业开工", "江淮工厂产能利用率",
             [
-                new("实际日产 + 园区", $"+{(d?.GoodsOutput ?? r.Manufacturing) + devB.DailyGoods} 件/日（园区+{devB.DailyGoods}）"),
-                new("商路易货支出", trFlow.GoodsOut > 0 ? $"-{trFlow.GoodsOut} 件/日" : "无", trFlow.GoodsOut > 0 ? ThemeTokens.Amber : ThemeTokens.Dim),
+                new("今日实际生产", $"+{d?.Entries.Where(e => e.Phase == Phase.Production && e.Item == Cargo.Goods).Sum(e => e.Change) ?? 0} 件"),
+                new("今日易货支出", $"{tradeCost} 件", tradeCost > 0 ? ThemeTokens.Amber : ThemeTokens.Dim),
                 new("厂存工业品", $"{Sim.Stocks.Single(s => s.Id == "F").Goods:N0} 件", ThemeTokens.Gold)
             ], "用于支付海外合同设备、本土区域建设与双边石油易货。", IconKind.Factory),
 
-            _ => new("民生满意度", "全国社会稳定与保障评价",
-            [
-                new("当前评分", $"{Sim.Satisfaction:F2} / 100", ThemeTokens.Gold),
-                new("基础缺油累计", $"{Sim.TotalFuelGap:N0} 份", Sim.TotalFuelGap > 0 ? ThemeTokens.Alert : ThemeTokens.Mint),
-                new("外交信任 / 危机", $"{Sim.Trust} / {Sim.Crisis}")
-            ], "足额保供每日 +0.05；断供或误春耕将重扣满意度。", IconKind.People)
+            _ => SatisfactionTooltip.Season(Sim)
         };
     }
 
@@ -3094,9 +3495,8 @@ public partial class Main : Control
         var port = Sim.Stocks.Single(s => s.Id == "S");
         var r = scenario.Rules;
         int margin = d?.PowerMargin ?? r.Power - r.CivilPower - r.Refining - r.Manufacturing;
-        int netFuel = (d?.FuelOutput ?? r.Refining) - (d?.FuelDemand ?? (r.Refining + 100))
-            + (d?.Entries.Where(e => e.Item == Cargo.Fuel && e.Reason == "战役补给").Sum(e => e.Change) ?? 0);
-
+        int netFuel = d?.NetChange(Cargo.Fuel, "S") ?? 0;
+        int netGrain = d?.NetChange(Cargo.Grain) ?? 0;
         string[] vals =
         [
             Sim.Stocks.Sum(s => s.Grain).ToString("N0"),
@@ -3105,29 +3505,55 @@ public partial class Main : Control
             d == null ? "100%" : $"{100 * d.GoodsOutput / r.Manufacturing}%",
             Sim.Satisfaction.ToString("F2")
         ];
+        decimal? satisfactionDelta = Sim.LastSatisfactionChange;
         string[] deltas =
         [
-            $"+{r.Harvest - scenario.Nodes.Sum(n => n.Ration)}",
-            netFuel.ToString("+0;-0;0"),
+            d == null ? "初始" : netGrain.ToString("+0;-0;0"),
+            d == null ? "初始" : netFuel.ToString("+0;-0;0"),
             d?.Electric == true ? "电气" : "标准",
             $"{Sim.Stocks.Single(s => s.Id == "F").Goods:N0}件",
-            d?.FuelGap > 0 ? "短缺" : Sim.Day == 0 ? "初始" : "+0.05"
+            Sim.LastSatisfactionChange?.ToString("+0.00;-0.00;0.00") ?? (Sim.Day == 0 ? "初始" : "")
         ];
+        GrandStockReading[]? readings = null;
         if (InContinuation && session.GrandCampaign is { } ledger)
         {
-            var flow = ledger.LastFlow;
-            vals = [$"{ledger.Grain:N0}", $"{ledger.Fuel:N0}", $"{ledger.ControlUnits:N0}",
-                $"{ledger.Goods:N0}", $"{ledger.Satisfaction:F2}"];
-            netFuel = flow.FuelDelta;
-            deltas = ["", $"{netFuel:+0;-0;0}", $"{flow.ControlDelta:+0;-0;0}", $"{flow.GoodsDelta:+0;-0;0}", ""];
+            readings = GrandStockReading.Read(ledger);
+            for (int i = 0; i < readings.Length; i++)
+            {
+                var reading = readings[i];
+                vals[i] = reading.Current.ToString("N0");
+                deltas[i] = reading.Settlement switch
+                {
+                    null => "—",
+                    { Unmet: > 0 } line => $"缺 {line.Unmet}",
+                    { Overflow: > 0 } line => $"溢 {line.Overflow}",
+                    { Closing: 0 } => "空仓",
+                    var line => line.Stored.ToString("+0;-0;0")
+                };
+            }
+            vals[4] = ledger.Satisfaction.ToString("F2");
+            satisfactionDelta = GrandSatisfaction.Read(ledger)?.LatestNet / 100m;
+            deltas[4] = satisfactionDelta?.ToString("+0.00;-0.00;0.00") ?? "";
         }
         for (int i = 0; i < 5; i++)
         {
             kpiNames[i].Text = (InContinuation ? GrandKpis : SeasonKpis)[i];
             kpiValues[i].Text = vals[i];
             kpiDeltas[i].Text = deltas[i];
-            kpiDeltas[i].AddThemeColorOverride("font_color",
-                (i == 1 && netFuel < 0) || (i == 4 && d?.FuelGap > 0) ? ThemeTokens.Alert : ThemeTokens.Mint);
+            var tint = readings != null && i < 4 ? readings[i].Settlement switch
+            {
+                null => ThemeTokens.Dim,
+                { Unmet: > 0 } => ThemeTokens.Alert,
+                { Closing: 0 } or { Overflow: > 0 } or { Stored: < 0 } => ThemeTokens.Amber,
+                _ => ThemeTokens.Mint
+            } : (i == 1 && netFuel < 0) || (i == 0 && netGrain < 0) || (i == 4 && satisfactionDelta < 0)
+                ? ThemeTokens.Alert : ThemeTokens.Mint;
+            kpiDeltas[i].AddThemeColorOverride("font_color", tint);
+        }
+        if (watchingKpi >= 0 && tooltip.Visible)
+        {
+            var hovered = watchingKpi == 4 ? satisfactionPill : stockPills[watchingKpi];
+            tooltip.ShowAt(BuildKpiTooltip(watchingKpi), hovered.GlobalPosition + new Vector2(0, 44));
         }
         if (InContinuation) ((SegmentBarWidget)fuelMiniBar).SetValues(session.AvailableWorldSupply.Fuel, 0, 80000);
         else ((SegmentBarWidget)fuelMiniBar).SetValues(port.Fuel - port.Held, port.Held, Math.Max(10000, port.Fuel));
@@ -3350,6 +3776,7 @@ public partial class Main : Control
             string[] wLabels = ["实控 / 威胁", "外交与好感", "全国军力", "石油 / 工业", "战局态势"];
             var opOnReg = WorldMapEngine.FindActiveOperationForRegion(wmState, reg.Id);
             if (isOwn) wLabels[2] = "驻防兵力";
+            if (dipTargetCode == "CHN") wLabels[1] = "区域开发";
             if (opOnReg != null)
             {
                 var (ours, enemy) = WorldMapEngine.FrontlineBalance(worldAtlas, wmState, opOnReg);
@@ -3377,7 +3804,7 @@ public partial class Main : Control
             string[] wVals =
             [
                 dipTargetCode == "CHN" ? ctrlNat.Name : $"{ctrlNat.Name} · 威{thVal}",
-                dipTargetCode == "CHN" ? $"本土核心 · 开发Lv.{regLv}" : $"{WorldMapCanvas.StatusLabel(rel)}{(inCoal ? "·联防" : "")} ({opinion:+0;-0;0})",
+                dipTargetCode == "CHN" ? $"本土 · 开发 {regLv} 级" : $"{WorldMapCanvas.StatusLabel(rel)}{(inCoal ? "·联防" : "")} ({opinion:+0;-0;0})",
                 isOwn ? $"{WorldMapEngine.GarrisonPower(worldAtlas, wmState, reg.Id)} · {WorldMapEngine.GetFormations(wmState).Count(f => WorldMapEngine.IsStationed(wmState, f, reg.Id))} 支编队" : $"{chnStr} vs {enemyStr}",
                 $"油 {effOil} · 工 {effInd}",
                 statusLine
@@ -3482,6 +3909,16 @@ public partial class Main : Control
                 inspActionBtn.Text = selected == "A" ? "调度春耕油车 →" : "进入调度工作台 →";
             }
             inspSecondaryBtn.Text = "车次表";
+            ThemeTokens.StyleButton(inspSecondaryBtn);
+        }
+
+        if (!worldMapMode && InContinuation && session.GrandCampaign is { } national)
+        {
+            inspKicker.Text = $"首季档案  /  第 {Sim.Day} 日快照";
+            inspBarLabel.Text = selectedRoute == null ? "历史库存与预留" : "历史线路记录";
+            inspHint.Text = $"以上为首季记录，不再调拨。续局 D{national.Day} 全国燃油实存 {national.Fuel:N0} 份。";
+            inspActionBtn.Text = "查看续局全国日账 →";
+            inspSecondaryBtn.Text = "档案库";
             ThemeTokens.StyleButton(inspSecondaryBtn);
         }
 
@@ -3642,13 +4079,22 @@ public partial class Main : Control
         ThemeTokens.StyleButton(btnReliefOn, draftAllowRelief && hasRelief);
 
         btnShipFuel.Disabled = !active;
-        btnCancelShip.Disabled = !active || Sim.PendingFreight.Length == 0;
-        dispQueueInfo.Text = Sim.PendingFreight.Length == 0
-            ? "当前无排队中的待发手动运单。"
-            : $"待发队列：{Sim.PendingFreight.Length} 笔，合计 {Sim.PendingFreight.Sum(f => f.Left):N0} 份";
+        btnShipFuel.TooltipText = "核对发车、预计入库与交通缺口。确认后才锁定港口燃油。";
+        var manual = session.PendingManualFreight;
+        var target = manual.LastOrDefault();
+        int other = Sim.PendingFreight.Length - manual.Length;
+        btnCancelShip.Disabled = !active || target == null;
+        btnCancelShip.Text = target == null ? "无手动单可撤" : target.Order.Length <= 12 ? $"撤回 {target.Order}" : "撤回末笔手动单";
+        btnCancelShip.TooltipText = target == null ? "计划车、已发车及换乘批次不可撤回。"
+            : $"只撤回 {target.Order} 在 {target.Origin} 尚未发出的 {target.Left:N0} 份。已发车的批次仍将到站。";
+        dispQueueInfo.Text = target == null
+            ? other == 0 ? "当前无待发运单。" : $"另有 {other} 笔计划或转运任务，不能作为手动单撤回。"
+            : $"手动待发 {manual.Length} 笔 · 末笔 {target.Order} 余 {target.Left:N0} 份    另有计划或转运 {other} 笔";
 
         ThemeTokens.StyleButton(btnTabCompare, sheetTab == DispatchSheetTab.Comparison, onPaper: true);
         ThemeTokens.StyleButton(btnTabTimetable, sheetTab == DispatchSheetTab.Timetable, onPaper: true);
+        ThemeTokens.StyleButton(btnTabPower, sheetTab == DispatchSheetTab.Power, onPaper: true);
+        fcPower.Visible = sheetTab == DispatchSheetTab.Power;
         fcBars.Visible = sheetTab == DispatchSheetTab.Comparison;
         fcTimetable.Visible = sheetTab == DispatchSheetTab.Timetable;
 
@@ -3656,29 +4102,52 @@ public partial class Main : Control
         ThemeTokens.StyleButton(btnH30, forecastHorizon == 30, onPaper: true);
         ThemeTokens.StyleButton(btnH90, forecastHorizon == 90, onPaper: true);
 
-        int draftCount = BuildDraftEnvelopes().Length;
-        btnCommit.Disabled = !active || draftCount == 0;
-        btnDiscard.Disabled = draftCount == 0;
-        btnCommit.Text = draftCount > 0 ? $"确认执行草案 ({draftCount} 项)" : "与当前正式计划一致";
+        var commands = BuildDraftEnvelopes();
+        var current = CurrentForecast(commands);
+        bool ready = current is { AllDraftCommandsAccepted: true };
+        btnCommit.Disabled = !active || commands.Length == 0 || !ready;
+        btnDiscard.Disabled = commands.Length == 0;
+        btnCommit.Text = commands.Length == 0 ? "与当前正式计划一致"
+            : forecastPending ? "等待本案推演" : !ready ? "请先复核草案" : $"确认执行草案 ({commands.Length} 项)";
 
-        if (forecastPending)
+        fcBars.SetComparison(ready ? current : null, scenario.Rules.SowDay);
+        fcTimetable.SetComparison(ready ? current : null);
+        if (fcPower.Visible) fcPower.Display(ready ? current?.PowerTrial : null);
+        fcReserveTrial.Visible = false;
+        fcFirstDiff.Size = new(454, 30);
+        if (current is not { AllDraftCommandsAccepted: true } f)
         {
-            fcHeader.Text = "推演中…";
-            fcFirstDiff.Text = "正在独立沙盒推演（不影响正式账目）";
+            fcHeader.Text = forecastPending ? "推演中…" : "待复核";
+            fcFirstDiff.Text = forecastPending ? "正在独立推演，可继续改案或放弃草案。"
+                : current?.DraftReceipts.FirstOrDefault(r => r.Status == ReceiptStatus.Rejected)?.Message
+                    ?? "结果已失效，点击上方时间窗重新推演。";
+            fcFirstDiff.AddThemeColorOverride("font_color", forecastPending ? ThemeTokens.PaperMuted : ThemeTokens.Vermilion);
         }
-        else if (activeForecast is { } f && f.MatchesCurrent(session))
+        else
         {
             fcHeader.Text = $"至 D{f.Draft.EndDay} ({f.Draft.EndDate:MM/dd})";
-            fcBars.SetComparison(f);
-            fcTimetable.SetComparison(f);
-            if (f.DraftSchedule is { HasReserveConflict: true } conflict)
+            if (f.DraftSchedule?.FirstConflict is { } conflict)
             {
-                fcFirstDiff.Text = $"预留冲突 · 第 {conflict.ReserveConflictDay} 日缺油 {conflict.ReserveConflictShortage} 份（建议比较减预留保交通 vs 保春耕）";
+                fcFirstDiff.Text = $"D{conflict.Day} 实存 {conflict.Total} − 预留 {conflict.Held} ＝ 可用 {conflict.Available} / 需 {conflict.Demand} · 缺 {conflict.Gap}";
                 fcFirstDiff.AddThemeColorOverride("font_color", ThemeTokens.Vermilion);
+                fcReserveTrial.Visible = canSowing && effRes > 0 && conflict.Day == scenario.Rules.ReserveDay;
+                fcReserveTrial.Text = effRes > 1000 ? "试减至 1,000" : "试不预留";
+            }
+            else if (f.BaselineSchedule?.FirstConflict is { } prior && f.DraftSchedule?.OnReserveDay is { } changed
+                && prior.Day == changed.Day && draftReserve != Sim.Plan.Reserve)
+            {
+                string sowing = f.Draft.EndDay < scenario.Rules.SowDay ? "尚未播种"
+                    : $"春耕 {f.Baseline.SowingPercent}% → {f.Draft.SowingPercent}%";
+                fcFirstDiff.Text = $"D{prior.Day} 交通缺油 {prior.Gap} → {changed.Gap}   ·   {sowing}";
+                fcFirstDiff.AddThemeColorOverride("font_color", ThemeTokens.PaperInk);
+                fcReserveTrial.Visible = canSowing;
+                fcReserveTrial.Text = "还原预留";
             }
             else
             {
-                fcFirstDiff.Text = f.FirstDifference is { } fd
+                fcFirstDiff.Text = f.SowingSatisfactionDelta(scenario.Rules) is decimal impact && impact != 0
+                    ? $"D{scenario.Rules.SowDay} 播种用油 {f.Baseline.Planted:N0} → {f.Draft.Planted:N0} · 春耕满意度 {impact:+0.00;-0.00} · 详见车次"
+                    : f.FirstDifference is { } fd
                     ? $"首处差异 · {fd.Summary}"
                     : "草案与基线在当前预测期内结果一致。";
                 fcFirstDiff.AddThemeColorOverride("font_color",
@@ -3686,16 +4155,18 @@ public partial class Main : Control
                         ? ThemeTokens.Vermilion : new Color("1f6b56"));
             }
         }
+        if (fcReserveTrial.Visible) fcFirstDiff.Size = new(336, 30);
         dispFeedback.Text = lastFeedback;
         dispFeedback.AddThemeColorOverride("font_color", feedbackIsAlert ? ThemeTokens.Alert : ThemeTokens.Mint);
     }
 
     private void RefreshArchive()
     {
-        string parentText = session.ParentBranchId is long pb ? $"源自 #{pb} (D{session.ForkDay})" : "初始世界线";
+        string parentText = session.ParentBranchId is long pb
+            ? $"源自 #{pb}" + (session.ForkDay is int fork ? $" (D{fork})" : "") : "初始世界线";
         archBranch.Text = $"当前：{session.BranchLabel} · {parentText}\n已记录 {session.Checkpoints.Count} 个节点 · 已提交 {session.CommandLog.Count} 条正式指令";
 
-        var prev = session.Checkpoints.LastOrDefault(c => c.Day < Sim.Day);
+        var prev = session.Checkpoints.LastOrDefault(c => c.Day < session.StrategicDay);
         btnForkPrev.Disabled = prev == null;
         btnForkPrev.Text = prev == null ? "暂无更早的历史节点" : $"从第 {prev.Day} 日（{prev.Label}）开新分支";
 
@@ -3753,9 +4224,9 @@ public partial class Main : Control
                     $"{h.Label}\n第 {h.Day:00} 日 · 分支 #{h.BranchId} · 序号 #{h.Sequence}",
                     12, 4, 266, 40, 11, ThemeTokens.PaperLight, font,
                     HorizontalAlignment.Left, VerticalAlignment.Center, wrap: true);
-                info.TooltipText = $"{h.Label}\n保存时间：{h.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
+                info.MouseFilter = MouseFilterEnum.Stop;
+                info.TooltipText = $"{h.Label}\n游戏日期 {entry.GameDate} · D{h.Day} · 档案号 {entry.ArchiveId}\n保存时间：{entry.SavedAt}";
 
-                int idx = i;
                 ThemeTokens.MakeButton(row, "读档", 284, 9, 58, 30, 12, font, () =>
                 {
                     pendingArchiveDeletePath = null;
@@ -3765,13 +4236,13 @@ public partial class Main : Control
                             title: $"读取存档：{h.Label}",
                             body: $"将读取第 {h.Day} 日档案「{h.Label}」，当前内存中未保存的进度会被替换。",
                             confirmText: "确认读档",
-                            onConfirmAction: () => LoadListedSave(idx),
+                            onConfirmAction: () => LoadSelectedSave(entry),
                             isDanger: true,
                             warningHint: "读档后时间保持暂停，可安全核对局面。");
                     }
                     else
                     {
-                        LoadListedSave(idx);
+                        LoadSelectedSave(entry);
                     }
                 });
                 ThemeTokens.MakeButton(row, confirmDel ? "确认删" : "删除", 348, 9, 60, 30, 11, font, () =>
@@ -3805,832 +4276,6 @@ public partial class Main : Control
         return $"炼化 +{d.FuelOutput}  ·  交通 −{d.FuelDemand}  ·  工业 {d.GoodsOutput}件";
     }
 
-    private void Smoke()
-    {
-        interactiveEvents = false;
-        static void Click(Button b) => b.EmitSignal(BaseButton.SignalName.Pressed);
-        if (!worldMapMode || !worldMapCanvas.Visible || worldMapCanvas.ZoomLevel != 1)
-            throw new Exception("game must start on the entire world");
-        ToggleWorldMap();
-        selected = "S"; Refresh();
-        if (inspTitle.Text != "上海港") throw new Exception("node selection");
-        Click(stepBtn);
-        if (Sim.Day != 1 || Sim.Latest?.At("S").Fuel != 8904) throw new Exception("single step");
-        Restart(0); SetSpeed(4); Click(playBtn); _Process(.25); Click(playBtn);
-        if (playing || Sim.Day != 1) throw new Exception("clock");
-
-        for (int i = 0; i < scenario.Plans.Length; i++)
-        {
-            Restart(i);
-            Click(finishBtn);
-            GD.Print($"SMOKE {Sim.Plan.Id} {Sim.Day} {Sim.Latest!.At("S").Fuel} {Sim.Latest.TotalFuelGap} {Sim.Latest.Planted}");
-            if (!Sim.Complete || Sim.Day != 90) throw new Exception("incomplete scenario");
-        }
-
-        Restart(0);
-        session.StepTo(60);
-        SyncDraftFromSession();
-        var revBefore = session.CurrentRevision;
-        var cmp = ForecastEngine.Compare(session, new ForecastRequest(1, 30,
-            [CommandEnvelope.Sowing(new(1, "smoke", 1), null, false, 1000)], "加运粮对比"));
-        if (cmp.Baseline.SowingPercent != 100 || cmp.Draft.SowingPercent != 50 || cmp.FirstDifference?.Day != 61)
-            throw new Exception("m2 forecast mismatch");
-        if (session.CurrentRevision != revBefore || Sim.Plan.ExtraGrain != 0)
-            throw new Exception("m2 forecast mutated state");
-
-        var commitRc = session.Submit(CommandEnvelope.Sowing(session.NextRequestId("smoke"), null, false, 1000), session.CurrentRevision);
-        if (commitRc.Status != ReceiptStatus.Accepted) throw new Exception("m2 commit failed");
-
-        string tmpSave = Path.Combine(Path.GetTempPath(), $"tide_smoke_{Guid.NewGuid():N}{SaveStore.Extension}");
-        try
-        {
-            SaveStore.Save(tmpSave, session, "冒烟存档", new UiBookmark("A", 2));
-            var loaded = SaveStore.Load(tmpSave, scenario);
-            var endLoaded = loaded.Session.StepTo(90)!;
-            var endDirect = session.StepTo(90)!;
-            if (endLoaded.At("S").Fuel != endDirect.At("S").Fuel || endLoaded.Planted != 1000)
-                throw new Exception("m2 save/load parity failed");
-
-            var branch = loaded.Session.ForkBranch(99, "冒烟分支", fromCheckpointDay: 60);
-            if (branch.World.Day != 60 || branch.World.Plan.ExtraGrain != 0)
-                throw new Exception("m2 branch checkpoint failed");
-            var endBranch = branch.StepTo(90)!;
-            if (endBranch.Planted != 2000 || !branch.World.Won)
-                throw new Exception("m2 branch outcome failed");
-        }
-        finally
-        {
-            if (File.Exists(tmpSave)) File.Delete(tmpSave);
-            if (File.Exists(tmpSave + ".bak")) File.Delete(tmpSave + ".bak");
-        }
-
-        // M3 end-to-end smoke: route picking, track closure policy, timetable projection, reserve conflict, date jump, search
-        Restart(0);
-        JumpToDay(60);
-        if (Sim.Day != 60 || playing) throw new Exception("m3 jump-to-day failed");
-        selectedRoute = "SA"; Refresh();
-        if (inspTitle.Text != "主干铁路" || !inspValues[0].Text.Contains("1,060")) throw new Exception("m3 route inspector failed");
-        ToggleRouteClosed("SA");
-        if (!(session.ActivePolicy.Closed?.Contains("SA") ?? false)) throw new Exception("m3 close track failed");
-        ToggleRouteClosed("SA");
-        if (session.ActivePolicy.Closed?.Contains("SA") ?? false) throw new Exception("m3 reopen track failed");
-
-        var ttCmp = ForecastEngine.Compare(session, new ForecastRequest(2, 10,
-            [CommandEnvelope.Sowing(new(1, "smoke", 2), null, false, 1000)], "时刻表核验"));
-        if (ttCmp.BaselineSchedule!.Trains.Count(t => t.Order == "AG-01" && !t.LateForSowing) != 2)
-            throw new Exception("m3 baseline timetable failed");
-        if (ttCmp.DraftSchedule!.Trains.Count(t => t.Order == "AG-01" && t.LateForSowing && t.DelayDays == 1) != 1)
-            throw new Exception("m3 draft late train detection failed");
-
-        Restart(2); // rail-escort reserve conflict check (GDD 09 §6.3)
-        session.StepTo(60);
-        var conflictCmp = ForecastEngine.Compare(session, new ForecastRequest(3, 10, [], "预留冲突"));
-        if (!conflictCmp.DraftSchedule!.HasReserveConflict || conflictCmp.DraftSchedule.ReserveConflictDay != 61 || conflictCmp.DraftSchedule.ReserveConflictShortage != 66)
-            throw new Exception("m3 reserve conflict boundary failed");
-
-        var hits = searchOverlay.Query("主干", BuildSearchCatalog());
-        if (!hits.Any(h => h.Id == "SA")) throw new Exception("m3 search failed");
-
-        // M4 end-to-end smoke: all 6 narrative telegram events, U08 non-mutating open/defer, fleet hard conflict on Day 41, Day 90 epilogue & Baize retry branch
-        Restart(0);
-        var ev1 = ScenarioEvents.GetPendingDecision(session) ?? throw new Exception("m4 day1 event missing");
-        eventModal.Open(ev1);
-        eventModal.SelectOption(1); // preview shuttle (should NOT mutate authoritative state!)
-        if (Sim.Day != 0 || Sim.Trust != 50 || !Sim.Plan.Interview) throw new Exception("m4 u08 preview mutated state");
-        eventModal.HideModal();
-
-        // Confirm option 0 (interview) -> advances Day 1, trust 60, crisis 35
-        OnEventOptionConfirmed(ev1, ev1.Options[0]);
-        if (Sim.Day != 1 || Sim.Trust != 60 || Sim.Crisis != 35 || !session.IsEventResolved(1))
-            throw new Exception("m4 day1 confirm failed");
-
-        // Advance to Day 40 evening on port-escort -> Day 41 rescue option 0 MUST be disabled (fleet busy escorting!)
-        session.StepTo(40);
-        var ev41 = ScenarioEvents.GetPendingDecision(session) ?? throw new Exception("m4 day41 event missing");
-        if (ev41.Options[0].Enabled || string.IsNullOrEmpty(ev41.Options[0].DisabledReason))
-            throw new Exception("m4 day41 fleet hard conflict not enforced");
-        OnEventOptionConfirmed(ev41, ev41.Options[1]);
-
-        // Finish on grain-first and verify causal epilogue + dynamic headline + Baize Day 60 retry branch + council deliberation + news feed
-        Restart(5); // grain-first
-        session.StepTo(90);
-        var ep = ScenarioEvents.BuildEpilogue(session);
-        if (ep.Won || !ep.Headline.Contains("晚了一天") || ep.RecommendedRetryDay != 60)
-            throw new Exception("m4 epilogue headline or retry day mismatch");
-        if (ScenarioEvents.BuildNewsFeed(session).Length < 5)
-            throw new Exception("m4 news feed incomplete");
-        var delibClosed = ScenarioEvents.Deliberate(session, "prop_port");
-        if (delibClosed.CanEnact || delibClosed.HardConflicts.Length == 0)
-            throw new Exception("m4 council hard conflict check failed");
-        epilogueView.Open(ep, session);
-        if (!epilogueView.Visible) throw new Exception("m4 epilogue view failed");
-        epilogueView.Visible = false;
-
-        // M5 end-to-end smoke: relief MOD discovery/compile, non-regression on 6 base plans,
-        // 7th golden case (grain-first + AllowRelief = [6000,6000,5400,1000] & Planted=2000),
-        // SaveStore content lock isolation, and ModManagerView render.
-        string? reliefDir = GetModSearchRoots()
-            .Select(r => Path.Combine(r, "relief"))
-            .FirstOrDefault(Directory.Exists);
-        if (reliefDir == null) throw new Exception("m5 relief mod dir not found");
-        var modCompiled = PackCompiler.Compile(baseScenario, [reliefDir]);
-        if (!modCompiled.Success || !modCompiled.Scenario.HasReliefRoutes || modCompiled.LoadedPacks.Length != 1)
-            throw new Exception("m5 relief compile failed");
-
-        // Non-regression: all 6 base plans identical when AllowRelief=false
-        foreach (var basePlan in baseScenario.Plans)
-        {
-            var cBase = new Campaign(baseScenario, basePlan);
-            var cMod = new Campaign(modCompiled.Scenario, basePlan);
-            DayReport? rBase = null, rMod = null;
-            for (int day = 1; day <= 90; day++) { rBase = cBase.Step(); rMod = cMod.Step(); }
-            if (rBase!.At("S").Fuel != rMod!.At("S").Fuel || rBase.TotalFuelGap != rMod.TotalFuelGap || rBase.Planted != rMod.Planted)
-                throw new Exception($"m5 non-regression failed on {basePlan.Id}");
-        }
-
-        // 7th golden case: grain-first + AllowRelief=true
-        var reliefPlan = modCompiled.Scenario.Select("grain-first") with { AllowRelief = true };
-        var reliefGame = new Campaign(modCompiled.Scenario, reliefPlan);
-        var reliefDays = new List<DayReport>();
-        for (int day = 1; day <= 90; day++) reliefDays.Add(reliefGame.Step());
-        int[] expectedS = [6000, 6000, 5400, 1000];
-        int[] actualS = [reliefDays[30].At("S").Fuel, reliefDays[59].At("S").Fuel, reliefDays[60].At("S").Fuel, reliefDays[89].At("S").Fuel];
-        if (!expectedS.SequenceEqual(actualS) || reliefDays[^1].TotalFuelGap != 0 || reliefDays[^1].Planted != 2000 || !reliefGame.Won)
-            throw new Exception($"m5 7th golden path mismatch: S={string.Join(",", actualS)} planted={reliefDays[^1].Planted}");
-
-        // SaveStore content lock isolation with MOD
-        string tmpModSave = Path.Combine(Path.GetTempPath(), $"tide_m5_smoke_{Guid.NewGuid():N}{SaveStore.Extension}");
-        try
-        {
-            var modSess = new CampaignSession(modCompiled.Scenario, reliefPlan, packOrder: modCompiled.PackOrder);
-            modSess.StepTo(60);
-            SaveStore.Save(tmpModSave, modSess, "M5扩展存档");
-            if (SaveStore.Preflight(tmpModSave, baseScenario).Status != PreflightStatus.IncompatibleContent)
-                throw new Exception("m5 save lock failed to block base-only load");
-            var loadedMod = SaveStore.Load(tmpModSave, modCompiled);
-            if (loadedMod.Session.StepTo(90)!.Planted != 2000)
-                throw new Exception("m5 save load with mod failed");
-        }
-        finally
-        {
-            if (File.Exists(tmpModSave)) File.Delete(tmpModSave);
-            if (File.Exists(tmpModSave + ".bak")) File.Delete(tmpModSave + ".bak");
-        }
-
-        // Stage 06 (S6-A) smoke: 7-nation diplomacy reaction, active disclosure scheduling/cancel, forecast isolation, and DiplomacyView render
-        Restart(0);
-        session.StepTo(7);
-        var refAll = DiplomacyEngine.SimulateReference(new("ref", "全公开", 7, DisclosureContent.All, DiplomaticStance.Neutral, [], IsWorld: true), 42);
-        var refPledge = DiplomacyEngine.SimulateReference(new("ref2", "互惠", 7, DisclosureContent.All, DiplomaticStance.Pledge, [], IsWorld: true), 42);
-        if (refAll.Coalition.EligiblePowers.Length != 3 || refPledge.Coalition.EligiblePowers.Length != 0)
-            throw new Exception("s6a reference diplomacy mismatch");
-        var discPlan = DiplomacyEngine.BuildPresetPlan(DisclosurePolicyPreset.TargetedTrade, 10, "SMOKE-DISC-1");
-        var dRc = session.Submit(CommandEnvelope.ScheduleDisclosure(session.NextRequestId("smoke"), discPlan), session.CurrentRevision);
-        if (dRc.Status != ReceiptStatus.Accepted || session.Disclosures.Count != 1)
-            throw new Exception("s6a schedule disclosure failed");
-        var dipFc = DiplomacyEngine.ForecastDisclosure(session,
-            new("p", "舰队决裂", 12, DisclosureContent.Fleet, DiplomaticStance.Rupture, [], IsWorld: true), 35);
-        if (dipFc.Draft.Coalition.EligiblePowers.Length <= dipFc.Baseline.Coalition.EligiblePowers.Length)
-            throw new Exception("s6a forecast coalition delta failed");
-        diplomacyView.Bind(session);
-        var cRc = session.Submit(CommandEnvelope.CancelDisclosure(session.NextRequestId("smoke"), discPlan.Id), session.CurrentRevision);
-        if (cRc.Status != ReceiptStatus.Accepted || session.Disclosures.Count != 0)
-            throw new Exception("s6a cancel disclosure failed");
-
-        // Stage 06 (S6-B) smoke: one-vs-many tech gap, 7-job schedule conflict vs stagger 7/7, 10-day 3-theater rotation, MilitaryOrder persistence
-        var s6bStd = MilitaryEngine.SimulateDuel(new("MG"), new("EG"));
-        if (s6bStd.Days[0].LeftPower != 183 || s6bStd.Days[0].RightPower != 8 || s6bStd.Days.Length != 1)
-            throw new Exception("s6b standard duel mismatch");
-        var s6bUnshifted = MilitaryEngine.SolveSchedule(MilitaryEngine.StandardSevenJobs);
-        var s6bShifted = MilitaryEngine.SolveSchedule(MilitaryEngine.BuildStaggeredJobs(true));
-        if (s6bUnshifted.CompletedCount != 5 || s6bShifted.CompletedCount != 7 || s6bShifted.FuelCost != 3520)
-            throw new Exception("s6b schedule verification failed");
-        var s6bNoRot = MilitaryEngine.SimulateTenDayCampaign(ForceEra.LateWar, rotateLandDay7: false);
-        var s6bRot = MilitaryEngine.SimulateTenDayCampaign(ForceEra.LateWar, rotateLandDay7: true);
-        if (s6bNoRot.HeldCount != 2 || s6bRot.HeldCount != 3)
-            throw new Exception("s6b ten-day front rotation failed");
-        var mRc = session.Submit(CommandEnvelope.MilitaryOrder(session.NextRequestId("smoke"), new(ForceEra.LateWar, true, true, true)), session.CurrentRevision);
-        if (mRc.Status != ReceiptStatus.Accepted) throw new Exception("s6b military order failed");
-        militaryView.Bind(session);
-
-        // Stage 06 (S6-C) smoke: 180-day supply chain disruption, depot repair turnaround, 100-household city livelihood, bank & harvest
-        var (supEarly, _) = IndustrySocietyEngine.SimulateSupplyChain(IndustrySocietyEngine.ResolveSupplyPreset("domestic_early"));
-        var (supDemand, _) = IndustrySocietyEngine.SimulateSupplyChain(IndustrySocietyEngine.ResolveSupplyPreset("on_demand"));
-        if (supEarly.TotalJobs != 540 || supEarly.DeliveredOrders != 60 || supEarly.LateOrders != 33 || supDemand.FirstJobGapDay != 72)
-            throw new Exception("s6c supply chain mismatch");
-        var depot6 = IndustrySocietyEngine.SimulateDepotMaintenance(arrivalDay: 6);
-        if (depot6.EarliestReadyMorning != 8 || depot6.FullRepairEvening != 13)
-            throw new Exception("s6c depot turnaround mismatch");
-        var (cityJoint, _) = IndustrySocietyEngine.SimulateCityLivelihood(new CityPolicy(true, true, true, true, false, true));
-        var (cityNone, _) = IndustrySocietyEngine.SimulateCityLivelihood(new CityPolicy());
-        if (cityJoint.Sold != 8832 || cityNone.Sold != 6566)
-            throw new Exception("s6c city livelihood mismatch");
-        var gRc = session.Submit(CommandEnvelope.GovernanceOrder(session.NextRequestId("smoke"), new GovernanceDirective()), session.CurrentRevision);
-        if (gRc.Status != ReceiptStatus.Accepted) throw new Exception("s6c governance directive failed");
-        governanceView.Bind(session);
-
-        // Stage 06 (S6-D) smoke: butterfly effect H1/H2, future archive validity, 6-axis vision & sandbox toggle
-        var bfDefault = HistoryStrategyEngine.SimulateButterflyEffect();
-        var bf2Chairs = HistoryStrategyEngine.SimulateButterflyEffect(new ButterflyConfig(UkChairs: 2));
-        if (bfDefault.Decision != "unilateral" || bfDefault.AsiaInquiryDay != 21 || bf2Chairs.Decision != "talks")
-            throw new Exception("s6d butterfly mismatch");
-        var sRc = session.Submit(CommandEnvelope.StrategyVision(session.NextRequestId("smoke"), new StrategyDirective(VictoryMode.Sandbox, "工业强国")), session.CurrentRevision);
-        if (sRc.Status != ReceiptStatus.Accepted || session.EvaluateStrategy().OverallPassed != null)
-            throw new Exception("s6d sandbox vision failed");
-        visionView.Bind(session);
-
-        // Stage 07 (S7-A) smoke: 15-zone East Asia topology, multi-hop rerouting around East China Sea blockade, regional grids & port contention
-        var rDirect = TheaterMapEngine.FindEarliestRoute(eastAsiaMap, "IND", "EC");
-        var rDetour = TheaterMapEngine.FindEarliestRoute(eastAsiaMap, "IND", "EC", blockedZones: ["ES"]);
-        if (!rDirect.Reachable || rDirect.TotalDays != 4 || !rDetour.Reachable || rDetour.TotalDays != 5 || !rDetour.NodeIds.Contains("SC"))
-            throw new Exception("s7a multi-hop reroute mismatch");
-        var tRc = session.Submit(CommandEnvelope.TheaterOrder(session.NextRequestId("smoke"), new("IND", "EC", ["ES"])), session.CurrentRevision);
-        if (tRc.Status != ReceiptStatus.Accepted) throw new Exception("s7a theater order failed");
-        theaterView.Bind(session);
-
-        // Stage 07 (S7-B) smoke: 1936-1949 multi-year coupled grand campaign, dynamic milestones & 1950+ sandbox
-        Restart(0);
-        session.StepTo(90);
-        var enterRc = session.EnterGrandCampaignMode(eastAsiaMap, "smoke");
-        if (enterRc.Status != ReceiptStatus.Accepted || session.GrandCampaign is not { Active: true })
-            throw new Exception("s7b enter grand campaign failed");
-        var advRc = session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false, "smoke");
-        if (advRc.Status != ReceiptStatus.Accepted || !session.GrandCampaign!.Reached1949End || session.GrandCampaign.Chronicle.Length < 6)
-            throw new Exception("s7b advance to 1949 failed");
-        grandView.Bind(session);
-
-        // Stage 07 (S7-C) smoke: interactive multi-year AI proposal & crisis decision resolution
-        Restart(0);
-        session.StepTo(90);
-        session.EnterGrandCampaignMode(eastAsiaMap, "smoke");
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
-        if (session.GrandCampaign?.PendingDecision is not { Id: "dec_1936_trade" })
-            throw new Exception("s7c 1936 AI trade offer did not trigger");
-        var resRc = session.ResolveGrandDecision("export_finished", "smoke");
-        if (resRc.Status != ReceiptStatus.Accepted || session.GrandCampaign.PendingDecision != null)
-            throw new Exception("s7c resolve decision failed");
-        // Advance to 1937 East Asia crisis and choose hardline blockade -> TheaterDirective updates ES blockade!
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
-        for (int sGuard = 0; sGuard < 6 && session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia"; sGuard++)
-        {
-            if (session.GrandCampaign?.PendingDecision is { } prevPrompt)
-                session.ResolveGrandDecision(prevPrompt.Choices[0].Id, "smoke");
-            session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "smoke");
-        }
-        if (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia")
-            throw new Exception("s7c 1937 East Asia crisis did not trigger");
-        var blkRc = session.ResolveGrandDecision("hardline_block", "smoke");
-        if (blkRc.Status != ReceiptStatus.Accepted || !(session.TheaterDirective.BlockedZones?.Contains("ES") ?? false))
-            throw new Exception("s7c blockade propagation to TheaterDirective failed");
-        grandView.Bind(session);
-
-        // Stage 08 smoke: Playtest guide overlay, W1/A08 determinism sanity, and multi-route balance audit
-        playtestGuideView.Bind(session);
-        playtestGuideView.Visible = true;
-        if (!playtestGuideView.Visible) throw new Exception("s8 playtest guide view failed");
-        playtestGuideView.Visible = false;
-        var a08 = BenchmarkEngine.VerifyA08OrderIndependence(baseScenario);
-        if (!a08.Passed) throw new Exception("s8 a08 order independence failed");
-        var bal = BalanceAuditor.RunAudit(baseScenario, eastAsiaMap);
-        if (!bal.Passed) throw new Exception("s8 14-year balance audit failed");
-
-        // World Map + Main Menu + Tutorial + ActionFeedbackHub + Save Delete smoke
-        Restart(0);
-        session.EnsureWorldMap(worldAtlas);
-        var (warRc, warRes) = session.ApplyWorldMapAction(worldAtlas, "declare_war", "JPN", "JPN_KOR", "smoke");
-        if (warRc.Status != ReceiptStatus.Accepted || !warRes.Success)
-            throw new Exception("world declare_war failed");
-        // Immediate strike during mobilization prep must be blocked
-        var (_, earlyStrike) = session.ApplyWorldMapAction(worldAtlas, "strike_region", "JPN", "JPN_KOR", "smoke");
-        if (earlyStrike.Success) throw new Exception("strike should be blocked during war prep");
-        // Second war declaration during global cooldown must be blocked
-        var (_, cdWar) = session.ApplyWorldMapAction(worldAtlas, "declare_war", "ITA", "ITA_HOME", "smoke");
-        if (cdWar.Success) throw new Exception("second declare_war should be blocked during cooldown");
-        // Advance 2 days to complete mobilization prep
-        session.Step();
-        session.Step();
-        var (strRc, strRes) = session.ApplyWorldMapAction(worldAtlas, "strike_region", "JPN", "JPN_KOR", "smoke");
-        if (strRc.Status != ReceiptStatus.Accepted || !strRes.Success || strRes.StartedOperation == null)
-            throw new Exception("world strike_region launch failed");
-        if (WorldMapEngine.GetRegionController(worldAtlas, session.WorldMap!, "JPN_KOR") == "CHN")
-            throw new Exception("strike_region must not capture instantaneously");
-        for (int i = 0; i < 12 && WorldMapEngine.FindActiveOperationForRegion(session.WorldMap!, "JPN_KOR") != null; i++)
-            session.Step();
-        if (WorldMapEngine.GetRegionController(worldAtlas, session.WorldMap!, "JPN_KOR") != "CHN")
-            throw new Exception("world strike_region multi-day capture failed");
-        if (WorldMapEngine.GetBattleReports(session.WorldMap!).Length == 0)
-            throw new Exception("world battle report missing");
-        string wmSavePath = Path.Combine(Path.GetTempPath(), $"tide_wm_{Guid.NewGuid():N}{SaveStore.Extension}");
-        SaveStore.Save(wmSavePath, session, "世界战局冒烟存档");
-        var wmLoaded = SaveStore.Load(wmSavePath, compiledContent);
-        if (wmLoaded.Session.WorldMap == null || WorldMapEngine.GetRegionController(worldAtlas, wmLoaded.Session.WorldMap, "JPN_KOR") != "CHN")
-            throw new Exception("world map save/load persistence failed");
-        if (!SaveStore.DeleteSave(wmSavePath) || File.Exists(wmSavePath))
-            throw new Exception("save delete failed");
-        mainMenuView.Open(false, listedSaves, scenario.Plans.Select(p => p.Name).ToArray(), 0, true);
-        mainMenuView.OpenSubTab("lore");
-        mainMenuView.Visible = false;
-        var beforePractice = session.WorldMap;
-        tutorialOverlay.Start(scenario, "进入战局");
-        void Press(Control root, string label)
-        {
-            var b = root.FindChildren("*", "Button", true, false).OfType<Button>().Single(b =>
-                b.IsVisibleInTree() && !b.Disabled && b.Text.StartsWith(label, StringComparison.Ordinal));
-            Click(b);
-        }
-        tutorialOverlay.SelectTarget("JPN_HOME");
-        foreach (string label in new[] { "商贸协定", "取消", "商贸协定", "确认签约", "正式宣战", "确认宣战",
-                     "+1日", "+1日", "进攻", "确认进攻" })
-            Press(tutorialOverlay, label);
-        Press(tutorialOverlay, "+1日");
-        Press(tutorialOverlay, "推进至决战");
-        Press(tutorialOverlay, "调防增援");
-        var drillTransfer = tutorialOverlay.FindChildren("*", "Button", true, false).OfType<Button>()
-            .First(b => b.IsVisibleInTree() && b.Text.Length == 0 && !b.Disabled);
-        Click(drillTransfer);
-        Press(tutorialOverlay, "确认调动");
-        foreach (string label in new[] { "停战谈判", "改为撤军", "确认撤军并停战", "铁路改造  +  护航", "结束演练" })
-            Press(tutorialOverlay, label);
-        if (tutorialOverlay.Visible || session.WorldMap != beforePractice) throw new Exception("tutorial leaked into campaign");
-        ShowWorld();
-        worldMapCanvas.AdjustZoom(2);
-        Click(railBtns[DrawerMode.None]);
-        if (!worldMapMode || worldMapCanvas.ZoomLevel != 1) throw new Exception("world rail reset");
-        selectedWorldRegion = "JPN_KOR";
-        Refresh();
-        Press(worldActionPanel, "调防增援");
-        if (!deploymentView.Visible) throw new Exception("occupation reinforcement shortcut");
-        Press(deploymentView, "取消");
-        if (deploymentView.Visible || session.WorldMap != beforePractice) throw new Exception("cancelled transfer changed the map");
-        Press(worldActionPanel, "停战谈判");
-        Press(worldActionPanel, "改为撤军");
-        Press(worldActionPanel, "确认撤军并停战");
-        if (session.WorldMap!.RegionControllers["JPN_KOR"] != "JPN") throw new Exception("peace terms");
-        if (WorldMapEngine.GetTruceUntilDay(session.WorldMap!, "JPN") <= session.World.Day) throw new Exception("peace truce missing");
-        Press(worldActionPanel, "燃油合同");
-        if (drawer != DrawerMode.Dispatch) throw new Exception("fuel shortcut");
-        Press(worldActionPanel, "七国交涉");
-        if (drawer != DrawerMode.Diplomacy) throw new Exception("diplomacy shortcut");
-        SetDrawer(DrawerMode.None);
-        Press(worldActionPanel, "军务部署");
-        if (drawer != DrawerMode.Military) throw new Exception("military shortcut");
-        SetDrawer(DrawerMode.None);
-        interactiveEvents = true;
-        StartNewGameFromMenu(0, false, false);
-        Click(finishBtn);
-        if (!eventModal.Visible || Sim.Day != 0) throw new Exception("skipped first decision");
-        eventModal.HideModal();
-        actionFeedback.Push("冒烟测试反馈确认", FeedbackTone.Success, playSound: false);
-
-        GD.Print("TIDE_WORLD_MENU_SMOKE_OK");
-        GD.Print("TIDE_S8_SMOKE_OK");
-        GD.Print("TIDE_S7C_SMOKE_OK");
-        GD.Print("TIDE_S7B_SMOKE_OK");
-        GD.Print("TIDE_S7A_SMOKE_OK");
-        GD.Print("TIDE_S6D_SMOKE_OK");
-        GD.Print("TIDE_S6C_SMOKE_OK");
-        GD.Print("TIDE_S6B_SMOKE_OK");
-        GD.Print("TIDE_S6A_SMOKE_OK");
-        GD.Print("TIDE_M5_SMOKE_OK");
-        GD.Print("TIDE_M4_SMOKE_OK");
-        GD.Print("TIDE_M3_SMOKE_OK");
-        GD.Print("TIDE_M2_SMOKE_OK");
-        GD.Print("TIDE_SMOKE_OK");
-        GetTree().Quit();
-    }
-
-    private async void AuditUiButtons()
-    {
-        interactiveEvents = false;
-        int totalChecked = 0;
-        int totalBlocked = 0;
-        int totalZeroSize = 0;
-        int totalOverlaps = 0;
-
-        async Task SettleLayout()
-        {
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-
-        static Control? HitTest(Control node, Vector2 point)
-        {
-            if (!node.Visible) return null;
-            var rect = node.GetGlobalRect();
-            if (node.ClipContents && !rect.HasPoint(point)) return null;
-
-            for (int i = node.GetChildCount() - 1; i >= 0; i--)
-            {
-                if (node.GetChild(i) is Control child)
-                {
-                    var hit = HitTest(child, point);
-                    if (hit != null) return hit;
-                }
-            }
-
-            if (node.MouseFilter == MouseFilterEnum.Stop && rect.HasPoint(point))
-                return node;
-            return null;
-        }
-
-        void CollectButtons(Node root, List<Button> outList)
-        {
-            if (root is Control c && !c.Visible) return;
-            if (root is Button b && b.Visible && !b.Disabled && b.IsVisibleInTree())
-                outList.Add(b);
-            foreach (Node ch in root.GetChildren())
-                CollectButtons(ch, outList);
-        }
-
-        async Task CheckScreen(string name, Control? focusRoot = null, bool skipBackdropCoveredBase = false)
-        {
-            Refresh();
-            await SettleLayout();
-            var scope = focusRoot ?? this;
-            var btns = new List<Button>();
-            CollectButtons(scope, btns);
-            int blocked = 0;
-            var vp = GetViewport();
-
-            // Compute exact visible clipped rect of a button within all ClipContents/ScrollContainer ancestors
-            Rect2 VisibleClippedRect(Control ctrl)
-            {
-                Rect2 vr = ctrl.GetGlobalRect().Intersection(new Rect2(0, 0, 1600, 900));
-                for (var p = ctrl.GetParent() as Control; p != null && p != this; p = p.GetParent() as Control)
-                {
-                    if (p.ClipContents || p is ScrollContainer)
-                        vr = vr.Intersection(p.GetGlobalRect());
-                }
-                return vr;
-            }
-
-            foreach (var b in btns)
-            {
-                var r = b.GetGlobalRect();
-                if (r.Size.X < 4 || r.Size.Y < 4)
-                {
-                    totalZeroSize++;
-                    GD.Print($"AUDIT_TINY [{name}] '{b.Text}' rect={r}");
-                    continue;
-                }
-                var vr = VisibleClippedRect(b);
-                if (vr.Size.X < 6 || vr.Size.Y < 6) continue; // clipped out inside a ScrollContainer
-
-                // Sample 5 points inside the visible portion (center + 4 inset corners)
-                Vector2[] pts =
-                [
-                    vr.GetCenter(),
-                    new(vr.Position.X + vr.Size.X * 0.15f, vr.Position.Y + vr.Size.Y * 0.15f),
-                    new(vr.Position.X + vr.Size.X * 0.85f, vr.Position.Y + vr.Size.Y * 0.15f),
-                    new(vr.Position.X + vr.Size.X * 0.15f, vr.Position.Y + vr.Size.Y * 0.85f),
-                    new(vr.Position.X + vr.Size.X * 0.85f, vr.Position.Y + vr.Size.Y * 0.85f)
-                ];
-
-                totalChecked++;
-                bool anyFail = false;
-                for (int pi = 0; pi < pts.Length; pi++)
-                {
-                    var pt = pts[pi];
-                    var hit = HitTest(this, pt);
-                    if (hit != b)
-                    {
-                        if (skipBackdropCoveredBase && hit == bureauBackdrop) continue;
-                        anyFail = true;
-                        string hitDesc = hit == null ? "<null>" : $"{hit.GetType().Name}({hit.Name})@{hit.GetGlobalRect()}";
-                        if (hit is Label hl) hitDesc += $" text='{hl.Text}'";
-                        else if (hit is Button hb) hitDesc += $" btn='{hb.Text}'";
-                        GD.Print($"AUDIT_BLOCKED [{name}] pt={pi}({pt.X:F0},{pt.Y:F0}) btn='{b.Text}'@{r} hit={hitDesc}");
-                        break;
-                    }
-
-                    // Also verify via Godot 4's real C++ viewport GUI hit-tester on the center point!
-                    if (pi == 0)
-                    {
-                        var mm = new InputEventMouseMotion { Position = pt, GlobalPosition = pt };
-                        vp.PushInput(mm, false);
-                        var hovered = vp.GuiGetHoveredControl();
-                        if (hovered != null && hovered != b && !b.IsAncestorOf(hovered))
-                        {
-                            anyFail = true;
-                            GD.Print($"AUDIT_ENGINE_MISMATCH [{name}] btn='{b.Text}'@{r} engineHovered={hovered.GetType().Name}({hovered.Name})@{hovered.GetGlobalRect()}");
-                            break;
-                        }
-                    }
-                }
-                if (anyFail)
-                {
-                    blocked++;
-                    totalBlocked++;
-                }
-            }
-
-            // Also check button-vs-button overlaps across visible clipped rects
-            var visibleBtns = btns
-                .Select(b => (Btn: b, Rect: VisibleClippedRect(b)))
-                .Where(x => x.Rect.Size.X >= 6 && x.Rect.Size.Y >= 6)
-                .ToList();
-            for (int i = 0; i < visibleBtns.Count; i++)
-            {
-                var r1 = visibleBtns[i].Rect;
-                for (int j = i + 1; j < visibleBtns.Count; j++)
-                {
-                    if (visibleBtns[i].Btn.IsAncestorOf(visibleBtns[j].Btn) || visibleBtns[j].Btn.IsAncestorOf(visibleBtns[i].Btn)) continue;
-                    var r2 = visibleBtns[j].Rect;
-                    var inter = r1.Intersection(r2);
-                    if (inter.Size.X > 4 && inter.Size.Y > 4)
-                    {
-                        totalOverlaps++;
-                        GD.Print($"AUDIT_OVERLAP [{name}] '{visibleBtns[i].Btn.Text}'@{r1} <-> '{visibleBtns[j].Btn.Text}'@{r2}");
-                    }
-                }
-            }
-            GD.Print($"AUDIT_SCREEN [{name}] checked={btns.Count} blocked={blocked}");
-        }
-
-        void CloseAll()
-        {
-            confirmDialog.Close();
-            pauseSystemModal.Close();
-            policyModal.Close();
-            regionBuildModal.Close();
-            mainMenuView.Visible = false;
-            tutorialOverlay.Visible = false;
-            prologueView.Visible = false;
-            grandEpilogueModal.Visible = false;
-            eventModal.HideModal();
-            epilogueView.Visible = false;
-            worldWarReportModal.HideModal();
-            playtestGuideView.Visible = false;
-            searchOverlay.Close();
-            HidePopovers();
-            SetDrawer(DrawerMode.None);
-        }
-
-        // 1. Base maps
-        Restart(0);
-        session.EnsureWorldMap(worldAtlas);
-        CloseAll();
-        worldMapMode = true; inspectorOpen = true; await CheckScreen("WorldMap");
-        selectedWorldRegion = "JPN_KOR"; await CheckScreen("WorldMap_Foreign");
-        inspectorOpen = false; await CheckScreen("WorldMap_Collapsed");
-        inspectorOpen = true;
-        OpenWorldContextMenu("CHN_EAST", new(600, 420)); await CheckScreen("ContextMenu_World", contextMenu);
-        contextMenu.Visible = false;
-        OpenRegionBuild("CHN_WEST");
-        await CheckScreen("RegionBuildModal", regionBuildModal);
-        regionBuildModal.Close();
-        OpenNationalPolicy();
-        await CheckScreen("NationalPolicyModal_Laws", policyModal);
-        policyModal.Close();
-        OpenDeployment("CHN_NORTH");
-        await CheckScreen("FormationDeployment", deploymentView);
-        deploymentView.Close();
-        deploymentView.OpenForUnit(session.WorldMap!, "G3");
-        await CheckScreen("FormationDestination", deploymentView);
-        deploymentView.Close();
-        worldMapMode = false; inspectorOpen = true; await CheckScreen("YangtzeMap");
-        selectedRoute = "SA"; await CheckScreen("YangtzeMap_Route");
-        selectedRoute = null;
-        OpenContextMenu("S", null, new(600, 420)); await CheckScreen("ContextMenu_Yangtze", contextMenu);
-        contextMenu.Visible = false;
-
-        OpenGrandCampaign();
-        if (session.GrandCampaign != null) throw new Exception("planning preview started a campaign");
-        var previewTab = grandView.FindChildren("*", "Button", true, false).OfType<Button>()
-            .Single(b => b.Text.StartsWith("国家战略工程", StringComparison.Ordinal));
-        previewTab.EmitSignal(BaseButton.SignalName.Pressed);
-        await CheckScreen("Grand_ProjectPreview", grandView);
-        if (grandView.FindChildren("*", "Button", true, false).OfType<Button>()
-            .Any(b => b.IsVisibleInTree() && !b.Disabled && b.Text == "立项开工"))
-            throw new Exception("construction offered before early transition");
-        CloseAll();
-
-        // 2. Main Menu subtabs
-        OpenMainMenu(inGamePauseMode: false);
-        await CheckScreen("MainMenu_Welcome", mainMenuView);
-        mainMenuView.OpenSubTab("new"); await CheckScreen("MainMenu_New", mainMenuView);
-        mainMenuView.OpenSubTab("saves"); await CheckScreen("MainMenu_Saves", mainMenuView);
-        mainMenuView.OpenSubTab("lore"); await CheckScreen("MainMenu_Lore", mainMenuView);
-        mainMenuView.OpenSubTab("settings"); await CheckScreen("MainMenu_Settings", mainMenuView);
-        CloseAll();
-
-        // 3. In-Game Pause System Modal, ConfirmDialog (2-btn & 3-btn) & Pause Menu
-        OpenPauseSystemModal();
-        await CheckScreen("PauseSystemModal", pauseSystemModal);
-        confirmDialog.Open("确认测试（双键）", "验证双按钮确认弹窗的命中与布局。", "确认执行", () => { }, isDanger: true, warningHint: "测试提示文本");
-        await CheckScreen("ConfirmDialog_2Btn", confirmDialog);
-        confirmDialog.Open("确认测试（三键）", "验证三按钮保存并离开确认弹窗的命中与布局。", "直接离开", () => { }, isDanger: true, warningHint: "建议先快存", saveAndProceedText: "先快存再离开", onSaveAndProceedAction: () => { });
-        await CheckScreen("ConfirmDialog_3Btn", confirmDialog);
-        CloseAll();
-
-        OpenMainMenu(inGamePauseMode: true);
-        await CheckScreen("PauseMenu", mainMenuView);
-        CloseAll();
-
-        // 4. Tutorial & Prologue
-        tutorialOverlay.Start(scenario, "返回");
-        await CheckScreen("Tutorial", tutorialOverlay);
-        CloseAll();
-        prologueView.Open(instantReveal: true);
-        await CheckScreen("Prologue", prologueView);
-        CloseAll();
-
-        // 5. Left-rail drawers (WHOLE-SCREEN checks verify zero clashes with HUD chrome!)
-        worldMapMode = false;
-        SetDrawer(DrawerMode.Dispatch); await CheckScreen("Dispatch_WholeScreen");
-        sheetTab = DispatchSheetTab.Timetable; await CheckScreen("Dispatch_Timetable", dispatchPanel);
-        SetDrawer(DrawerMode.Cabinet);
-        cabinetView.SetTab(CabinetView.CabinetTab.Briefing); await CheckScreen("Cabinet_Briefing_WholeScreen");
-        cabinetView.SetTab(CabinetView.CabinetTab.Deliberation); await CheckScreen("Cabinet_Delib", cabinetView);
-        cabinetView.SetTab(CabinetView.CabinetTab.Lore); await CheckScreen("Cabinet_Lore", cabinetView);
-        SetDrawer(DrawerMode.Inbox); await CheckScreen("NewsInbox_WholeScreen");
-        SetDrawer(DrawerMode.Archive); await CheckScreen("Archive_WholeScreen");
-        SetDrawer(DrawerMode.Presets); await CheckScreen("Presets_WholeScreen");
-        SetDrawer(DrawerMode.Mods); await CheckScreen("Mods_WholeScreen");
-
-        // 6. All 6 Strategic Bureaus + BureauNavBar
-        foreach (var (m, root, lbl) in new (DrawerMode, Control, string)[]
-        {
-            (DrawerMode.Diplomacy, diplomacyView, "Diplomacy"),
-            (DrawerMode.Military, militaryView, "Military"),
-            (DrawerMode.Governance, governanceView, "Governance"),
-            (DrawerMode.Theater, theaterView, "Theater"),
-            (DrawerMode.Vision, visionView, "Vision"),
-            (DrawerMode.Grand, grandView, "Grand")
-        })
-        {
-            SetDrawer(m);
-            await CheckScreen(lbl, root);
-            await CheckScreen($"{lbl}_NavBar", bureauNavBar);
-        }
-        // Also verify persistent HUD chrome remains clickable while a wide bureau is open!
-        SetDrawer(DrawerMode.Diplomacy);
-        await CheckScreen("Diplomacy_WholeScreen");
-
-        // Also test GrandCampaignView pending decision + projects tab + epilogue
-        CloseAll();
-        session.StepTo(90);
-        session.EnterGrandCampaignMode(eastAsiaMap);
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true);
-        SetDrawer(DrawerMode.Grand);
-        await CheckScreen("Grand_Crisis", grandView);
-        var projectsTab = grandView.FindChildren("*", "Button", true, false).OfType<Button>()
-            .Single(b => b.Text.StartsWith("国家战略工程", StringComparison.Ordinal));
-        projectsTab.EmitSignal(BaseButton.SignalName.Pressed);
-        await CheckScreen("Grand_Projects", grandView);
-        CloseAll();
-
-        // 7. Playtest Guide, DateJump, Search, EventModal, Epilogue, GrandEpilogue, WorldWarReport
-        playtestGuideView.Visible = true; Refresh(); await CheckScreen("PlaytestGuide_WholeScreen");
-        playtestGuideView.Visible = false;
-        RebuildDateJumpPopover(); dateJumpPanel.Visible = true; await CheckScreen("DateJump", dateJumpPanel);
-        dateJumpPanel.Visible = false;
-        OpenSearch(); await CheckScreen("SearchOverlay", searchOverlay);
-        searchOverlay.Close();
-
-        Restart(0);
-        if (ScenarioEvents.GetPendingDecision(session) is { } ev)
-        {
-            eventModal.Open(ev); await CheckScreen("EventModal", eventModal);
-            eventModal.HideModal();
-        }
-        session.StepTo(90);
-        epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
-        await CheckScreen("Epilogue", epilogueView);
-        epilogueView.Visible = false;
-
-        session.EnterGrandCampaignMode(eastAsiaMap);
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 5200, false);
-        grandEpilogueModal.Open(NarrativeLore.BuildGrandEpilogue(session));
-        await CheckScreen("GrandEpilogue", grandEpilogueModal);
-        grandEpilogueModal.Visible = false;
-
-        Restart(0);
-        var wm = session.EnsureWorldMap(worldAtlas);
-        deploymentView.Open(wm, "CHN_EAST");
-        await CheckScreen("DeploymentView", deploymentView);
-        deploymentView.Close();
-        var (_, wr) = session.ApplyWorldMapAction(worldAtlas, "declare_war", "JPN", "JPN_KOR");
-        worldWarReportModal.OpenWarDeclaration(worldAtlas, session.WorldMap!, "JPN", "JPN_KOR", wr);
-        await CheckScreen("WorldWarReport", worldWarReportModal);
-        worldWarReportModal.HideModal();
-
-        GD.Print($"AUDIT_SUMMARY checked={totalChecked} blocked={totalBlocked} tiny={totalZeroSize} overlaps={totalOverlaps}");
-        GetTree().Quit(totalBlocked + totalZeroSize + totalOverlaps > 0 ? 1 : 0);
-    }
-
-    private async Task SaveShot(string fileName)
-    {
-        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-        using var shot = GetViewport().GetTexture().GetImage();
-        var error = shot.SavePng(ProjectSettings.GlobalizePath($"res://../artifacts/{fileName}"));
-        GD.Print($"TIDE_CAPTURE {fileName} ", error);
-        GetTree().Quit(error == Error.Ok ? 0 : 1);
-    }
-
-    private async void CapturePrologue()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        prologueView.Open(instantReveal: true);
-        prologueView.JumpToSlide(2, instantReveal: true);
-        Refresh();
-        await SaveShot("prototype-prologue.png");
-    }
-
-    private async void CaptureGrandEpilogue()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(90);
-        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
-        session.LaunchGrandProject("proj_nw_oil", "capture");
-        session.LaunchGrandProject("proj_uhv_grid", "capture");
-        for (int i = 0; i < 30 && !session.GrandCampaign!.Reached1949End; i++)
-        {
-            session.AdvanceGrandCampaignDays(eastAsiaMap, 1000, stopOnEvent: true, "capture");
-            if (session.GrandCampaign.PendingDecision is { } p)
-                session.ResolveGrandDecision(p.Choices[0].Id, "capture");
-        }
-        drawer = DrawerMode.Grand;
-        grandView.Bind(session);
-        grandEpilogueModal.Open(NarrativeLore.BuildGrandEpilogue(session));
-        Refresh();
-        await SaveShot("prototype-grand-epilogue.png");
-    }
-
-    private async void CaptureCabinetLore()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(60);
-        drawer = DrawerMode.Cabinet;
-        cabinetView.SetTab(CabinetView.CabinetTab.Lore);
-        cabinetView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-cabinet-lore.png");
-    }
-
-    private async void Capture()
-    {
-        session.StepTo(61);
-        Refresh();
-        await SaveShot("prototype.png");
-    }
-
-    private async void CaptureM2()
-    {
-        session.StepTo(60);
-        drawer = DrawerMode.Dispatch;
-        sheetTab = DispatchSheetTab.Comparison;
-        SyncDraftFromSession();
-        draftExtraGrain = 1000;
-        forecastHorizon = 30;
-        activeForecast = ForecastEngine.Compare(session, new ForecastRequest(1, 30, BuildDraftEnvelopes(), "春耕对比"));
-        forecastPending = false;
-        SetFeedback("已预览「加运 1,000 份粮」草案（尚未提交，地图已高亮预警）。", false);
-        Refresh();
-        await SaveShot("prototype-m2.png");
-    }
-
-    private async void CaptureM3()
-    {
-        interactiveEvents = false;
-        session.StepTo(60);
-        selectedRoute = "SA";
-        drawer = DrawerMode.Dispatch;
-        sheetTab = DispatchSheetTab.Timetable;
-        SyncDraftFromSession();
-        draftExtraGrain = 1000;
-        forecastHorizon = 30;
-        activeForecast = ForecastEngine.Compare(session, new ForecastRequest(1, 30, BuildDraftEnvelopes(), "两列油车时刻表"));
-        forecastPending = false;
-        SetFeedback("已选中主干铁路 SA 并展开《两列油车》车次时刻表。", false);
-        Refresh();
-        await SaveShot("prototype-m3.png");
-    }
-
-    private async void CaptureTelegram()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        var ev = ScenarioEvents.GetPendingDecision(session)!;
-        eventModal.Open(ev, preselectIndex: 0, instantReveal: true);
-        Refresh();
-        await SaveShot("prototype-telegram.png");
-    }
-
-    private async void CaptureEpilogue()
-    {
-        interactiveEvents = false;
-        Restart(5); // grain-first (demonstrates causal trace + Baize Day 60 branch!)
-        session.StepTo(90);
-        epilogueView.Open(ScenarioEvents.BuildEpilogue(session), session);
-        Refresh();
-        await SaveShot("prototype-epilogue.png");
-    }
-
     private void TogglePlaytestGuide()
     {
         playtestGuideView.Visible = !playtestGuideView.Visible;
@@ -4661,246 +4306,6 @@ public partial class Main : Control
         }
     }
 
-    private async void CaptureOpening()
-    {
-        StartNewGameFromMenu(0, false, false);
-        await SaveShot("prototype-opening.png");
-    }
-
-    private async void CaptureMainMenu()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        OpenMainMenu(inGamePauseMode: false);
-        Refresh();
-        await SaveShot("prototype-mainmenu.png");
-    }
-
-    private async void CaptureWorldMap(bool deployment)
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(30);
-        session.EnsureWorldMap(worldAtlas);
-        session.ApplyWorldMapAction(worldAtlas, "trade", "GBR", "GBR_HOME", "capture");
-        session.ApplyWorldMapAction(worldAtlas, "declare_war", "JPN", "JPN_KOR", "capture");
-        session.Step();
-        session.Step();
-        session.ApplyWorldMapAction(worldAtlas, "strike_region", "JPN", "JPN_KOR", "capture");
-        for (int i = 0; i < 10 && WorldMapEngine.FindActiveOperationForRegion(session.WorldMap!, "JPN_KOR") != null; i++)
-            session.Step();
-        // Now launch a second active offensive on JPN_HOME and advance halfway so the map shows arcs & progress bar!
-        session.ApplyWorldMapAction(worldAtlas, "strike_region", "JPN", "JPN_HOME", "capture");
-        session.Step();
-        session.Step();
-        session.Step();
-        // Also deter/declare war on AUS to show Commonwealth reaction badges in the capture
-        session.ApplyWorldMapAction(worldAtlas, "declare_war", "AUS", "AUS_DOM", "capture");
-        worldMapMode = true;
-        selectedWorldRegion = "JPN_HOME";
-        inspectorOpen = true;
-        worldMapCanvas.ResetCamera();
-
-        Refresh();
-        if (deployment)
-        {
-            OpenDeployment("JPN_KOR");
-            var row = deploymentView.FindChildren("*", "Button", true, false).OfType<Button>()
-                .First(b => b.Text.Length == 0 && !b.Disabled);
-            row.EmitSignal(BaseButton.SignalName.Pressed);
-        }
-        await SaveShot(deployment ? "prototype-deployment.png" : "prototype-worldmap.png");
-    }
-
-    private async void CaptureTutorial()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        tutorialOverlay.Start(scenario, "进入战局");
-        tutorialOverlay.SelectTarget("JPN_HOME");
-        tutorialOverlay.Act("trade", "JPN", "JPN_HOME");
-        tutorialOverlay.Act("declare_war", "JPN", "JPN_HOME");
-        Refresh();
-        await SaveShot("prototype-tutorial.png");
-    }
-
-    private async void CapturePlaytest()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(60);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        session.Step();
-        sw.Stop();
-        lastStepMs = sw.Elapsed.TotalMilliseconds;
-        playtestGuideView.Visible = true;
-        playtestGuideView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-playtest.png");
-    }
-
-    private async void CaptureGrandCrisis()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(90);
-        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
-        session.AdvanceGrandCampaignDays(eastAsiaMap, 500, stopOnEvent: true, "capture");
-        session.ResolveGrandDecision("export_finished", "capture");
-        while (session.GrandCampaign?.PendingDecision?.Id != "dec_1937_east_asia" && !session.GrandCampaign!.Reached1949End)
-            session.AdvanceGrandCampaignDays(eastAsiaMap, 400, stopOnEvent: true, "capture");
-        drawer = DrawerMode.Grand;
-        grandView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-grand-crisis.png");
-    }
-
-    private async void CaptureGrand()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(90);
-        session.EnterGrandCampaignMode(eastAsiaMap, "capture");
-        for (int i = 0; i < 20 && !session.GrandCampaign!.Reached1949End; i++)
-        {
-            session.AdvanceGrandCampaignDays(eastAsiaMap, 1000, stopOnEvent: true, "capture");
-            if (session.GrandCampaign.PendingDecision is { } p)
-                session.ResolveGrandDecision(p.Choices[0].Id, "capture");
-        }
-        drawer = DrawerMode.Grand;
-        grandView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-grand.png");
-    }
-
-    private async void CaptureTheater()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(35);
-        session.Submit(CommandEnvelope.TheaterOrder(session.NextRequestId("capture"), new("IND", "EC", ["ES"])), session.CurrentRevision);
-        drawer = DrawerMode.Theater;
-        theaterView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-theater.png");
-    }
-
-    private async void CaptureVision()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(42);
-        drawer = DrawerMode.Vision;
-        visionView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-vision.png");
-    }
-
-    private async void CaptureGovernance()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(65); // Day 65: sowing completed with 2,000 fuel feeding right into harvest processing!
-        drawer = DrawerMode.Governance;
-        governanceView.Bind(session);
-        Refresh();
-        await SaveShot("prototype-governance.png");
-    }
-
-    private async void CaptureMilitary()
-    {
-        interactiveEvents = false;
-        Restart(0); // port-escort: Day 35 shows S1 actively occupied on ocean escort!
-        session.StepTo(35);
-        lens = MapLens.Military;
-        drawer = DrawerMode.Military;
-        militaryView.Bind(session);
-        militaryView.SetPreviewScenario(ForceEra.LateWar, rotateDay7: true, stagger: true, syncDip: false);
-        Refresh();
-        await SaveShot("prototype-military.png");
-    }
-
-    private async void CaptureDiplomacy()
-    {
-        interactiveEvents = false;
-        Restart(0);
-        session.StepTo(21);
-        var plan = DiplomacyEngine.BuildPresetPlan(DisclosurePolicyPreset.TargetedTrade, 14, "CAP-TRADE-1");
-        session.Submit(CommandEnvelope.ScheduleDisclosure(session.NextRequestId("capture"), plan with { Day = 22 }), session.CurrentRevision);
-        lens = MapLens.Diplomacy;
-        drawer = DrawerMode.Diplomacy;
-        diplomacyView.Bind(session);
-        diplomacyView.ApplyPreset(DisclosurePolicyPreset.LimitedDeterrence);
-        Refresh();
-        await SaveShot("prototype-diplomacy.png");
-    }
-
-    private async void CaptureMods()
-    {
-        interactiveEvents = false;
-        string? reliefDir = GetModSearchRoots()
-            .Select(r => Path.Combine(r, "relief"))
-            .FirstOrDefault(Directory.Exists);
-        if (reliefDir != null)
-        {
-            var compiled = PackCompiler.Compile(baseScenario, [reliefDir]);
-            if (compiled.Success)
-            {
-                compiledContent = compiled;
-                activeModDirs = [Path.GetFullPath(reliefDir)];
-                mapCanvas.UpdateScenario(scenario);
-            }
-        }
-        Restart(5); // grain-first
-        session.StepTo(60);
-        session.Submit(CommandEnvelope.Sowing(session.NextRequestId("capture"), null, false, 1000, allowRelief: true), session.CurrentRevision);
-        session.Step(); // Day 61: relief train visibly in transit on the emerald-gold northern arc!
-        selectedRoute = "example.relief:reserve_train";
-        drawer = DrawerMode.Mods;
-        modManagerView.Bind(GetModSearchRoots(), compiledContent, activeModDirs);
-        Refresh();
-        await SaveShot("prototype-mods.png");
-    }
-
-    private async void CaptureCouncil()
-    {
-        interactiveEvents = false;
-        Restart(2); // rail-escort at Day 60 (shows tight fuel conflict during formal 5-minister deliberation!)
-        session.StepTo(60);
-        drawer = DrawerMode.Cabinet;
-        cabinetView.Bind(session);
-        cabinetView.SetTab(CabinetView.CabinetTab.Deliberation, "prop_sowing_full");
-        Refresh();
-        await SaveShot("prototype-council.png");
-    }
-
-    private async void CaptureInbox()
-    {
-        interactiveEvents = false;
-        Restart(0); // port-escort at Day 60 evening (oil tanker arrived, news clippings + chronicle + pending D61 telegram!)
-        session.StepTo(60);
-        drawer = DrawerMode.Inbox;
-        Refresh();
-        await SaveShot("prototype-inbox.png");
-    }
-
-    private async void CaptureCabinet()
-    {
-        session.StepTo(60);
-        drawer = DrawerMode.Cabinet;
-        Refresh();
-        await SaveShot("prototype-cabinet.png");
-    }
-
-    private async void CaptureSaves()
-    {
-        session.StepTo(60);
-        QuickSave();
-        drawer = DrawerMode.Archive;
-        RefreshSaveList();
-        Refresh();
-        await SaveShot("prototype-saves.png");
-    }
 }
 
 // --- Lightweight procedural UI widgets ---
@@ -4966,7 +4371,13 @@ internal sealed partial class ForecastBarsView : Control
         this.font = font;
         MouseFilter = MouseFilterEnum.Ignore;
     }
-    public void SetComparison(ForecastComparison cmp) { data = cmp; QueueRedraw(); }
+    private int sowDay;
+    public void SetComparison(ForecastComparison? cmp, int sowDay = 0)
+    {
+        data = cmp;
+        this.sowDay = sowDay;
+        QueueRedraw();
+    }
     public override void _Draw()
     {
         if (data == null) return;
@@ -4989,6 +4400,13 @@ internal sealed partial class ForecastBarsView : Control
             var m = metrics[i];
             float y = i * rowH + 6f;
             DrawString(font, new Vector2(0, y + 18), m.Title, HorizontalAlignment.Left, 80, 13, ThemeTokens.PaperInk);
+
+            if (i == 2 && d.EndDay < sowDay)
+            {
+                DrawString(font, new Vector2(barX, y + 18), $"未到 D{sowDay} 播种日 · 选择「至期末」查看结果",
+                    HorizontalAlignment.Left, 380, 13, ThemeTokens.PaperMuted);
+                continue;
+            }
 
             // Baseline bar (slate teal)
             DrawRect(new Rect2(barX, y + 2, barW, 9), new Color("dfd3b5"));

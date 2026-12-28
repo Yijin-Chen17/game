@@ -164,15 +164,15 @@ public static class NationalPolicyEngine
     [
         new("经济体制", nameof(EconomyLawKind.Standard), "常规和平经济", "平衡民生与工业的基准体制（无额外惩罚）", "无修正", 0),
         new("经济体制", nameof(EconomyLawKind.CivilianBoom), "民生繁荣法案", "满意度 +0.04/日 · 政务点 +1/日 · 主粮 +12/日", "建造速度 -5%", LawSwitchPpCost),
-        new("经济体制", nameof(EconomyLawKind.PartialMobilization), "准战时动员", "建造提速 +20% · 工业品 +10/日 · 续局财政 +10/日", "满意度 -0.02/日", LawSwitchPpCost),
-        new("经济体制", nameof(EconomyLawKind.WarEconomy), "全面战时经济", "建造提速 +35% · 工业品 +18/日 · 军力上限 +40", "满意度 -0.04/日", LawSwitchPpCost)
+        new("经济体制", nameof(EconomyLawKind.PartialMobilization), "准战时动员", "建设 +20% · 工业品 +10/日 · 续局财政 +10/日", "满意度 -0.02/日", LawSwitchPpCost),
+        new("经济体制", nameof(EconomyLawKind.WarEconomy), "全面战时经济", "建设 +35% · 工业品 +18/日 · 军力上限 +40", "满意度 -0.04/日", LawSwitchPpCost)
     ];
 
     public static readonly LawSpec[] TradeLaws =
     [
         new("贸易法令", nameof(TradeLawKind.Standard), "常规双边贸易", "基准 4 条双边商路与标准关税", "无修正", 0),
-        new("贸易法令", nameof(TradeLawKind.OpenTrade), "自由开放港", "商路槽位 +1 · 商路产出 +15% · 政务点 +1/日", "无惩罚（战时易受海封锁影响）", LawSwitchPpCost),
-        new("贸易法令", nameof(TradeLawKind.ExportFocus), "工业重点出口", "商路易货工业品耗费 -20% · 续局财政 +20/日", "国内工业品留存 -4/日", LawSwitchPpCost),
+        new("贸易法令", nameof(TradeLawKind.OpenTrade), "自由开放港", "商路槽位 +1 · 商路产出 +15% · 政务点 +1/日", "海运受封锁影响", LawSwitchPpCost),
+        new("贸易法令", nameof(TradeLawKind.ExportFocus), "工业重点出口", "易货成本 -20% · 续局财政 +20/日", "工业品 -4/日", LawSwitchPpCost),
         new("贸易法令", nameof(TradeLawKind.ClosedAutarky), "战略自给自足", "本土开发产出 +25% · 本土产油 +10/日", "商路槽位 -1", LawSwitchPpCost)
     ];
 
@@ -359,6 +359,11 @@ public static class NationalPolicyEngine
         if (!changingEco && !changingTrade && !changingCon)
             return (false, state, "所选国家法令与当前生效体制一致。");
 
+        if ((eco.HasValue ? 1 : 0) + (trade.HasValue ? 1 : 0) + (con.HasValue ? 1 : 0) != 1 ||
+            (eco.HasValue && !Enum.IsDefined(eco.Value)) || (trade.HasValue && !Enum.IsDefined(trade.Value)) ||
+            (con.HasValue && !Enum.IsDefined(con.Value)))
+            return (false, state, "每次只能调整一项有效法令。");
+
         int cdLeft = cur.LastLawChangeDay + LawSwitchCooldownDays - day;
         if (cdLeft > 0)
             return (false, state, $"法令切换冷却中，还需 {cdLeft} 日（第 {cur.LastLawChangeDay + LawSwitchCooldownDays} 日可再调整）。");
@@ -380,6 +385,9 @@ public static class NationalPolicyEngine
             LastLawChangeDay = day,
             PolicyLogs = AppendPolicyLog(cur.PolicyLogs, $"第{day}日 · 颁布法令「{label}」")
         };
+        int capacity = WorldMapEngine.GetMaxActiveTradeDeals(state with { PolicyState = nextPol });
+        if (changingTrade && WorldMapEngine.GetActiveTradeDeals(state).Length > capacity)
+            return (false, state, $"新法令最多允许 {capacity} 条商路，请先到商贸外事中止多余商路。");
         return (true, state with { PolicyState = nextPol }, $"已颁布国家法令「{label}」（消耗 {cost} 政务点，即刻生效）。");
     }
 

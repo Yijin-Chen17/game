@@ -10,39 +10,31 @@ if [[ $# -gt 0 ]]; then shift; fi
 build() {
   dotnet build Tide1936.sln -m:1 -p:UseSharedCompilation=false --nologo
 }
+run_checked_smoke() {
+  "$GODOT" --headless --path game --quit-after 60 -- --smoke 2>&1 |
+    awk -v mode=smoke -f scripts/verify-client.awk
+}
 case "$task" in
   build) build ;;
-  run|editor|smoke|audit-ui|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-council|capture-inbox|capture-cabinet|capture-saves|capture-mods|capture-diplomacy|capture-military|capture-governance|capture-vision|capture-theater|capture-grand|capture-grand-crisis|capture-playtest|capture-opening|capture-mainmenu|capture-worldmap|capture-deployment|capture-tutorial)
+  run|editor|smoke|audit-ui)
     build
     case "$task" in
       run) exec "$GODOT" --path game "$@" ;;
       editor) exec "$GODOT" --editor --language en --path game ;;
-      smoke) exec "$GODOT" --headless --path game --quit-after 60 -- --smoke ;;
-      audit-ui) exec "$GODOT" --headless --path game --quit-after 400 -- --audit-ui ;;
-      capture) exec "$GODOT" --path game --quit-after 180 -- --capture ;;
-      capture-m2) exec "$GODOT" --path game --quit-after 180 -- --capture-m2 ;;
-      capture-m3) exec "$GODOT" --path game --quit-after 180 -- --capture-m3 ;;
-      capture-telegram) exec "$GODOT" --path game --quit-after 180 -- --capture-telegram ;;
-      capture-epilogue) exec "$GODOT" --path game --quit-after 180 -- --capture-epilogue ;;
-      capture-council) exec "$GODOT" --path game --quit-after 180 -- --capture-council ;;
-      capture-inbox) exec "$GODOT" --path game --quit-after 180 -- --capture-inbox ;;
-      capture-cabinet) exec "$GODOT" --path game --quit-after 180 -- --capture-cabinet ;;
-      capture-saves) exec "$GODOT" --path game --quit-after 180 -- --capture-saves ;;
-      capture-mods) exec "$GODOT" --path game --quit-after 180 -- --capture-mods ;;
-      capture-diplomacy) exec "$GODOT" --path game --quit-after 180 -- --capture-diplomacy ;;
-      capture-military) exec "$GODOT" --path game --quit-after 180 -- --capture-military ;;
-      capture-governance) exec "$GODOT" --path game --quit-after 180 -- --capture-governance ;;
-      capture-vision) exec "$GODOT" --path game --quit-after 180 -- --capture-vision ;;
-      capture-theater) exec "$GODOT" --path game --quit-after 180 -- --capture-theater ;;
-      capture-grand) exec "$GODOT" --path game --quit-after 180 -- --capture-grand ;;
-      capture-grand-crisis) exec "$GODOT" --path game --quit-after 180 -- --capture-grand-crisis ;;
-      capture-playtest) exec "$GODOT" --path game --quit-after 180 -- --capture-playtest ;;
-      capture-opening) exec "$GODOT" --path game --quit-after 180 -- --capture-opening ;;
-      capture-mainmenu) exec "$GODOT" --path game --quit-after 180 -- --capture-mainmenu ;;
-      capture-worldmap) exec "$GODOT" --path game --quit-after 180 -- --capture-worldmap ;;
-      capture-deployment) exec "$GODOT" --path game --quit-after 180 -- --capture-deployment ;;
-      capture-tutorial) exec "$GODOT" --path game --quit-after 180 -- --capture-tutorial ;;
+      smoke) run_checked_smoke ;;
+      audit-ui)
+        "$GODOT" --headless --path game --quit-after 1200 -- --audit-ui 2>&1 |
+          awk -v mode=audit-ui -f scripts/verify-client.awk ;;
     esac ;;
+  captures) cat scripts/capture-tasks.txt ;;
+  capture|capture-*)
+    if ! [[ "$task" =~ ^capture(-[a-z0-9]+)*$ ]] || ! grep -Fxq -- "$task" scripts/capture-tasks.txt; then
+      echo "未知截图入口，请运行 ./scripts/tide captures" >&2
+      exit 2
+    fi
+    build
+    "$GODOT" --path game --quit-after 350 -- "--$task" 2>&1 |
+      awk -v mode=capture -v task="$task" -f scripts/verify-client.awk ;;
   sim)
     dotnet build src/Tide.Headless -m:1 -p:UseSharedCompilation=false --nologo
     exec dotnet run --project src/Tide.Headless --no-build -- "$@" ;;
@@ -59,22 +51,7 @@ case "$task" in
     build
     dotnet test tests/Tide.Tests --no-build -m:1 --logger "console;verbosity=minimal"
     dotnet run --project src/Tide.Headless --no-build -- --out artifacts/ledger
-    "$GODOT" --headless --path game --quit-after 60 -- --smoke | tee artifacts/smoke.log
-    grep -q '^TIDE_WORLD_MENU_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S8_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S7C_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S7B_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S7A_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S6D_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S6C_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S6B_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_S6A_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_M5_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_M4_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_M3_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_M2_SMOKE_OK' artifacts/smoke.log
-    grep -q '^TIDE_SMOKE_OK' artifacts/smoke.log
-    grep '^SMOKE ' artifacts/smoke.log | diff -u tests/smoke.expected -
+    run_checked_smoke | tee artifacts/smoke.log
     ;;
   export)
     [[ -f .tools/templates/macos.zip ]] || ./scripts/install-mac.sh --templates
@@ -86,5 +63,5 @@ case "$task" in
     # Restore the ordinary development graph after the platform-specific publishes.
     dotnet restore Tide1936.sln -m:1
     ;;
-  *) echo "用法: ./scripts/tide [build|run|editor|sim|packcheck|test|smoke|audit-ui|capture-worldmap|capture-deployment|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-cabinet|capture-saves|capture-mods|export]" >&2; exit 2 ;;
+  *) echo "用法: ./scripts/tide [build|run|editor|sim|packcheck|test|smoke|audit-ui|captures|capture-worldmap|capture-deployment|capture|capture-m2|capture-m3|capture-telegram|capture-epilogue|capture-cabinet|capture-saves|capture-mods|export]" >&2; exit 2 ;;
 esac
