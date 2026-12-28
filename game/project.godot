@@ -3,6 +3,8 @@ config_version=5
 
 [application]
 config/name="潮汐 1936"
+config/icon="res://tide.svg"
+config/windows_native_icon="res://tide.ico"
 run/main_scene="res://Main.tscn"
 config/features=PackedStringArray("4.8", "C#", "GL Compatibility")
 boot_splash/bg_color=Color(0.05,0.14,0.15,1)

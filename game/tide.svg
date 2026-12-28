@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="70%" y2="100%">
+      <stop stop-color="#b57230"/><stop offset=".21" stop-color="#fff1af"/>
+      <stop offset=".41" stop-color="#dca050"/><stop offset=".56" stop-color="#975521"/>
+      <stop offset=".78" stop-color="#ffe39b"/><stop offset="1" stop-color="#b7732e"/>
+    </linearGradient>
+    <radialGradient id="sea" cx="43%" cy="32%" r="68%">
+      <stop stop-color="#14505a"/><stop offset=".69" stop-color="#0a303d"/><stop offset="1" stop-color="#03131e"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0%" y2="100%">
+      <stop stop-color="#fff7bd"/><stop offset=".36" stop-color="#ffd76d"/>
+      <stop offset=".82" stop-color="#f49036"/><stop offset="1" stop-color="#db5824"/>
+    </linearGradient>
+    <linearGradient id="tide" x1="0%" y1="20%" x2="80%" y2="65%">
+      <stop stop-color="#ffda83"/><stop offset=".45" stop-color="#fff6ca"/>
+      <stop offset="1" stop-color="#e8ab51"/>
+    </linearGradient>
+    <linearGradient id="deep" x2="30%" y2="100%">
+      <stop stop-color="#b6fff1"/><stop offset=".5" stop-color="#59d9cb"/>
+      <stop offset="1" stop-color="#20909e"/>
+    </linearGradient>
+  </defs>
+  <circle cx="256" cy="256" r="252" fill="#041422"/>
+  <circle cx="256" cy="254" r="245" fill="url(#rim)" stroke="#ffdfa0" stroke-width="3"/>
+  <circle cx="256" cy="254" r="228" fill="url(#sea)" stroke="#744321" stroke-width="4"/>
+  <circle cx="256" cy="254" r="205" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g stroke="#edc67a" stroke-width="5">
+    <path d="M200 44l3 12M147 65l7 12M102 100l12 12M67 145l12 7M46 198l12 3M46 310l12-3M67 363l12-7M102 408l12-12M147 443l7-12M200 464l3-12"/>
+    <path d="M312 44l-3 12M365 65l-7 12M410 100l-12 12M445 145l-12 7M466 198l-12 3M466 310l-12-3M445 363l-12-7M410 408l-12-12M365 443l-7-12M312 464l-3-12"/>
+  </g>
+  <path fill="url(#rim)" d="M256 22l16 29-16 61-16-61zM256 486l-14-28 14-36 14 36zM22 254l28-13 33 13-33 13zM490 254l-28 13-33-13 33-13z"/>
+  <path fill="#fff0ac" d="M256 22v90l-16-61zM256 422v64l-14-28zM22 254l28-13 33 13zM429 254l33-13 28 13z"/>
+  <path fill="url(#tide)" d="M180 102l39 42-17 8zM332 102l-39 42 17 8zM122 141l57 29-13 16zM390 141l-57 29 13 16zM89 199l65 7-6 20zM423 199l-65 7 6 20z"/>
+  <path fill="url(#sun)" d="M157 258a99 99 0 1 1 197 12c-85 19-120-49-197-12z"/>
+  <path fill="url(#tide)" d="M73 311c63-51 102-64 172-39 62 22 100 37 195-6-51 69-110 87-194 53-70-29-98-34-173-8z"/>
+  <path fill="url(#deep)" d="M103 348c71-51 128 1 186 13 42 9 77 5 119-16-39 55-100 68-169 36-47-22-81-49-136-33z"/>
+  <path fill="url(#deep)" d="M147 379c29-14 62 4 99 29-36-1-64-8-99-29z"/>
+</svg>
